@@ -37,6 +37,8 @@ Pass a `Baggage` directly or use `scope` to make a snapshot visible to nested ca
 
 For async work, `bag.scope_async(future)` installs the snapshot during each poll and restores the thread's previous context before yielding. Capture `Baggage::current()` before spawning a task and wrap the task's future explicitly. A new thread can use the same snapshot with `scope`.
 
+See the [design](DESIGN.md) for typed local fields, task and service boundaries, and how to select separate fields for logs, spans and outgoing requests.
+
 ## HTTP headers
 
 Read one `baggage` field with `Baggage::from_header` or pass repeated fields in order to `Baggage::from_headers`. Use `to_header` to encode a field value for the next request. Omit the field if the result is empty.
