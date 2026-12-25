@@ -13,10 +13,11 @@
 // limitations under the License.
 
 use std::cell::RefCell;
-use std::future::poll_fn;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::task::Context;
+use std::task::Poll;
 
 use crate::Baggage;
 
@@ -97,27 +98,37 @@ pub trait InBaggage: Future + Sized {
 
     /// Uses the supplied snapshot, restoring the caller's baggage between polls.
     fn with_baggage(self, baggage: Baggage) -> impl Future<Output = Self::Output> {
-        let mut task = Bound {
+        Bound {
             baggage,
-            future: Some(Box::pin(self)),
-        };
-        poll_fn(move |cx| {
-            let _guard = task.baggage.enter();
-            task.future.as_mut().unwrap().as_mut().poll(cx)
-        })
+            future: Some(self),
+        }
     }
 }
 
 impl<F: Future> InBaggage for F {}
 
-struct Bound<F> {
-    baggage: Baggage,
-    future: Option<Pin<Box<F>>>,
+pin_project_lite::pin_project! {
+    struct Bound<F> {
+        baggage: Baggage,
+        #[pin]
+        future: Option<F>,
+    }
+
+    impl<F> PinnedDrop for Bound<F> {
+        fn drop(this: Pin<&mut Self>) {
+            let mut this = this.project();
+            let _guard = this.baggage.enter();
+            this.future.set(None);
+        }
+    }
 }
 
-impl<F> Drop for Bound<F> {
-    fn drop(&mut self) {
-        let _guard = self.baggage.enter();
-        drop(self.future.take());
+impl<F: Future> Future for Bound<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        let _guard = this.baggage.enter();
+        this.future.as_pin_mut().unwrap().poll(cx)
     }
 }

@@ -17,6 +17,7 @@ use std::future::poll_fn;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::pin::Pin;
+use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
@@ -123,11 +124,22 @@ fn capture_precedes_poll_and_preserves_wire_properties() {
     };
     std::thread::spawn(move || {
         let _guard = Baggage::new().with("user", "bob").enter();
-        assert_eq!(poll_once(Box::pin(task).as_mut()), Poll::Ready(request));
+        assert_eq!(poll_once(pin!(task)), Poll::Ready(request));
         assert_eq!(Baggage::current().get("user"), Some("bob"));
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn bound_future_is_polled_inline() {
+    let marker = 0u8;
+    let probe = poll_fn(move |_| Poll::Ready(std::ptr::from_ref(&marker).addr()));
+    let mut task = pin!(probe.in_baggage());
+    let bound = task.as_ref().get_ref();
+    let start = std::ptr::from_ref(bound).addr();
+    let range = start..start + size_of_val(bound);
+    assert!(matches!(poll_once(task.as_mut()), Poll::Ready(addr) if range.contains(&addr)));
 }
 
 #[test]
@@ -144,17 +156,16 @@ fn cancellation_drops_the_future_in_its_snapshot_even_before_polling() {
     for started in [false, true] {
         let mut seen = None;
         let record = Record(&mut seen);
-        let mut task = Box::pin(
-            async move {
+        {
+            let task = async move {
                 pending::<()>().await;
                 drop(record);
             }
-            .with_baggage(Baggage::new().with("id", "task")),
-        );
-        if started {
-            assert!(poll_once(task.as_mut()).is_pending());
+            .with_baggage(Baggage::new().with("id", "task"));
+            if started {
+                assert!(poll_once(pin!(task)).is_pending());
+            }
         }
-        drop(task);
         assert_eq!(seen.unwrap().get("id"), Some("task"));
         assert_eq!(Baggage::current().get("id"), Some("caller"));
     }

@@ -26,6 +26,7 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 baggage = { path = "baggage" }
+pin-project-lite = { version = "0.2.19" }
 serde = { version = "1.0.230", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157" }
 
