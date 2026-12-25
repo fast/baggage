@@ -26,7 +26,6 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 baggage = { path = "baggage" }
-pin-project-lite = { version = "0.2.19" }
 serde = { version = "1.0.230", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157" }
 
@@ -36,8 +35,11 @@ logforth-core = { version = "0.7.0" }
 
 [workspace.lints.rust]
 unknown_lints = "deny"
-unsafe_code = "forbid"
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
 [workspace.lints.clippy]
+allow_attributes = "deny"
 dbg_macro = "deny"
+missing_safety_doc = "deny"

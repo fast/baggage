@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::future::pending;
 use std::future::poll_fn;
+use std::marker::PhantomPinned;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::pin::Pin;
@@ -152,7 +154,7 @@ impl Drop for Record<'_> {
 }
 
 #[test]
-fn named_future_exposes_its_snapshot_and_drops_locals_in_it_on_completion() {
+fn named_future_drops_locals_in_its_snapshot_on_completion() {
     let caller = Baggage::from([("id", "caller")]);
     let _guard = caller.enter();
     let bound = Baggage::from([("id", "task")]);
@@ -161,7 +163,6 @@ fn named_future_exposes_its_snapshot_and_drops_locals_in_it_on_completion() {
         let _record = Record(&mut seen);
     }
     .with_baggage(bound.clone());
-    assert_eq!(task.baggage(), &bound);
     assert_eq!(poll_once(pin!(task)), Poll::Ready(()));
     assert_eq!(seen, Some(bound));
     assert_eq!(Baggage::current(), caller);
@@ -186,6 +187,81 @@ fn cancellation_drops_the_future_in_its_snapshot_even_before_polling() {
         assert_eq!(seen.unwrap().get("id"), Some("task"));
         assert_eq!(Baggage::current().get("id"), Some("caller"));
     }
+}
+
+#[test]
+fn a_mutable_borrow_into_the_future_survives_repolling_and_cancellation() {
+    let task = async {
+        let mut seen = None;
+        let _record = Record(&mut seen);
+        *_record.0 = Some(Baggage::new());
+        pending::<()>().await;
+    };
+    let mut task = pin!(task.in_baggage());
+    assert!(poll_once(task.as_mut()).is_pending());
+    assert!(poll_once(task.as_mut()).is_pending());
+}
+
+fn pinned_probe(seen: &Cell<Option<Baggage>>) -> impl Future<Output = ()> {
+    struct Probe<'a> {
+        address: Cell<Option<usize>>,
+        seen: &'a Cell<Option<Baggage>>,
+        _pin: PhantomPinned,
+    }
+
+    impl Future for Probe<'_> {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let address = std::ptr::from_ref(&*self).addr();
+            if let Some(first) = self.address.get() {
+                assert_eq!(first, address);
+                return Poll::Ready(());
+            }
+            self.address.set(Some(address));
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+
+    impl Drop for Probe<'_> {
+        fn drop(&mut self) {
+            assert_eq!(self.address.get(), Some(std::ptr::from_ref(self).addr()));
+            self.seen.set(Some(Baggage::current()));
+        }
+    }
+
+    Probe {
+        address: Cell::new(None),
+        seen,
+        _pin: PhantomPinned,
+    }
+}
+
+#[test]
+fn cancellation_drops_a_pinned_future_in_place_with_its_snapshot() {
+    let bound = Baggage::from([("id", "task")]);
+    let seen = Cell::new(None);
+    let mut task = Box::pin(pinned_probe(&seen).with_baggage(bound.clone()));
+    assert!(poll_once(task.as_mut()).is_pending());
+    drop(task);
+    assert_eq!(seen.take(), Some(bound));
+}
+
+#[test]
+fn ready_drops_the_pinned_future_before_the_wrapper() {
+    let caller = Baggage::from([("id", "caller")]);
+    let _guard = caller.enter();
+    let bound = Baggage::from([("id", "task")]);
+    let seen = Cell::new(None);
+    let mut task = Box::pin(pinned_probe(&seen).with_baggage(bound.clone()));
+    assert!(poll_once(task.as_mut()).is_pending());
+    assert_eq!(seen.take(), None);
+    assert!(poll_once(task.as_mut()).is_ready());
+    assert_eq!(seen.take(), Some(bound));
+    assert_eq!(Baggage::current(), caller);
+    drop(task);
+    assert_eq!(seen.take(), None);
 }
 
 #[test]

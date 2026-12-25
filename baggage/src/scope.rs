@@ -48,7 +48,8 @@ impl Drop for BaggageGuard {
 impl Baggage {
     /// Captures the innermost active snapshot, or an empty one outside a scope.
     ///
-    /// New threads and independently spawned tasks start without the caller's baggage.
+    /// New threads and tasks spawned onto another executor do not inherit the caller's baggage.
+    /// Tasks polled inline on this thread can still see its active snapshot.
     /// During thread teardown an unavailable context reads as empty.
     pub fn current() -> Self {
         CURRENT
@@ -107,30 +108,24 @@ pub trait InBaggage: Future + Sized {
 
 impl<F: Future> InBaggage for F {}
 
-pin_project_lite::pin_project! {
-    /// A future that makes its bound snapshot current while polling and dropping the inner future.
-    #[must_use = "futures do nothing unless you `.await` or poll them"]
-    pub struct BaggageFuture<F> {
-        baggage: Baggage,
-        #[pin]
-        future: Option<F>,
-    }
-
-    impl<F> PinnedDrop for BaggageFuture<F> {
-        fn drop(this: Pin<&mut Self>) {
-            let mut this = this.project();
-            if this.future.is_some() {
-                let _guard = this.baggage.enter();
-                this.future.set(None);
-            }
-        }
-    }
+// Pinning is structural for future and non-structural for baggage: never move F out of future
+// once pinned (including in Drop), and rely on auto Unpin (F: Unpin).
+/// A future that makes its bound snapshot current while polling and dropping the inner future.
+#[must_use = "futures do nothing unless you `.await` or poll them"]
+pub struct BaggageFuture<F> {
+    baggage: Baggage,
+    future: Option<F>,
 }
 
-impl<F> BaggageFuture<F> {
-    /// Returns the snapshot bound to this future.
-    pub fn baggage(&self) -> &Baggage {
-        &self.baggage
+impl<F> Drop for BaggageFuture<F> {
+    fn drop(&mut self) {
+        // Match the discriminant directly. is_some() would create an &Option<F> and retag
+        // a suspended coroutine as shared, invalidating its internal &mut self-borrows.
+        let Some(_) = self.future else {
+            return;
+        };
+        let _guard = self.baggage.enter();
+        self.future = None;
     }
 }
 
@@ -138,16 +133,26 @@ impl<F: Future> Future for BaggageFuture<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut this = self.project();
-        let _guard = this.baggage.enter();
-        let poll = this
-            .future
+        let mut guard = None;
+        // SAFETY: BaggageFuture is not #[repr(packed)] and auto Unpin requires F: Unpin.
+        // Drop assigns self.future = None in place without moving the pinned F.
+        #[expect(
+            unsafe_code,
+            reason = "structural pin projection of BaggageFuture::future"
+        )]
+        let mut future = unsafe {
+            self.map_unchecked_mut(|this| {
+                guard = Some(this.baggage.enter());
+                &mut this.future
+            })
+        };
+        let poll = future
             .as_mut()
             .as_pin_mut()
             .expect("BaggageFuture polled after completion")
             .poll(cx);
         if poll.is_ready() {
-            this.future.set(None);
+            future.set(None);
         }
         poll
     }
