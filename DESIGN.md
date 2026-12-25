@@ -19,7 +19,7 @@ These choices are application policy. There are three independent decisions at e
 2. **Observation.** Which fields may a particular log sink or span record?
 3. **Forwarding.** Which fields and properties may cross the next trust boundary?
 
-The crate owns the snapshot, its optional dynamic scope and the W3C field codec. With default features disabled, it uses only the standard library; the default `scope` feature adds `pin-project-lite` for inline future pinning, and the optional `serde` feature adds string map serialization. Applications and framework adapters own those three decisions, task creation, transport I/O, trace identity, sampling and telemetry export. A key's presence grants no authority.
+The crate owns the snapshot, its dynamic scope and the W3C field codec. It uses only the standard library by default, with an optional `serde` feature for string map serialization. Applications and framework adapters own those three decisions, task creation, transport I/O, trace identity, sampling and telemetry export. A key's presence grants no authority.
 
 ## Snapshots and typed values
 
@@ -111,7 +111,7 @@ The existing [Tower](https://github.com/fast/fastrace-tower/blob/3137c578db24846
 
 [OpenTelemetry Baggage](https://opentelemetry.io/docs/specs/otel/baggage/api/) lives in its own [Context](https://opentelemetry.io/docs/specs/otel/context/). Choose one owner for extraction and injection on a route. Copy approved values at the boundary and decide whether to preserve metadata. Rust OpenTelemetry stores metadata as a string, whereas `Baggage::properties` exposes structured flags and values. Copying pairs alone drops that information.
 
-Install both contexts for consumers that need them. In Rust, `work.with_context(otel_context).with_baggage(snapshot)` combines the two scopes using OpenTelemetry's [`FutureExt`](https://docs.rs/opentelemetry/latest/opentelemetry/context/trait.FutureExt.html) (`futures` feature in 0.33.1). Changes to either snapshot do not synchronize. [Recording attributes](https://opentelemetry.io/docs/concepts/signals/baggage/) is a separate decision. Frameworks that embed `Baggage` directly inside their own active scope carrier can depend on `baggage` with `default-features = false` to share the snapshot and W3C codec without a separate thread-local stack.
+Install both contexts for consumers that need them. In Rust, `work.with_context(otel_context).with_baggage(snapshot)` combines the two scopes using OpenTelemetry's [`FutureExt`](https://docs.rs/opentelemetry/latest/opentelemetry/context/trait.FutureExt.html) (`futures` feature in 0.33.1). Changes to either snapshot do not synchronize. [Recording attributes](https://opentelemetry.io/docs/concepts/signals/baggage/) is a separate decision. Frameworks that embed `Baggage` directly inside their own active scope carrier can store the snapshot and use its W3C codec directly without touching `Baggage::enter` or `Baggage::current`.
 
 ### Cargo dependency identity
 

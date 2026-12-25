@@ -22,7 +22,7 @@ fn main() {
     match args.next().as_deref() {
         Some("bench") => cargo(&["bench", "--package", "benchmarks", "--locked"]),
         Some("check") => {
-            without_scope("check");
+            without_serde("check");
             cargo(&[
                 "check",
                 "--workspace",
@@ -32,7 +32,7 @@ fn main() {
             ]);
         }
         Some("test") => {
-            without_scope("test");
+            without_serde("test");
             let mut cmd = Command::new("cargo");
             cmd.args(["test", "--workspace", "--all-features", "--locked"])
                 .args(args);
@@ -70,13 +70,8 @@ fn main() {
     }
 }
 
-fn without_scope(command: &str) {
-    for features in [&[][..], &["--features", "serde"]] {
-        run(Command::new("cargo")
-            .args([command, "--package", "baggage", "--no-default-features"])
-            .args(features)
-            .arg("--locked"));
-    }
+fn without_serde(command: &str) {
+    cargo(&[command, "--package", "baggage", "--locked"]);
 }
 
 fn cargo(args: &[&str]) {

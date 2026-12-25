@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/baggage/badge.svg)](https://docs.rs/baggage)
 [![CI](https://github.com/fast/baggage/actions/workflows/ci.yml/badge.svg)](https://github.com/fast/baggage/actions/workflows/ci.yml)
 
-Carry request-scoped key-value pairs through Rust code and across services with [W3C Baggage](https://www.w3.org/TR/baggage/). It works with or without distributed tracing.
+Carry request-scoped key-value pairs through Rust code and across services with [W3C Baggage](https://www.w3.org/TR/baggage/). The crate uses only the standard library by default. It works with or without distributed tracing.
 
 ## Getting started
 
@@ -40,7 +40,7 @@ Pass a `Baggage` directly or hold the guard from `bag.enter()` to make the snaps
 
 Import `baggage::InBaggage` and call `future.in_baggage()` before spawning to capture the current snapshot, or `future.with_baggage(bag)` to supply one. The snapshot is active during each poll and when the future is dropped, including cancellation.
 
-The default `scope` feature uses `pin-project-lite` to store the bound future inline. Set `default-features = false` for a dependency-free snapshot and W3C header codec. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
+Bound futures are pinned inline with no external dependencies. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
 
 See the [design](DESIGN.md) for typed local fields, task and service boundaries, and how to select separate fields for logs, spans and outgoing requests.
 

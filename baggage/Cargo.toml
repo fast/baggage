@@ -36,12 +36,9 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["scope"]
-scope = ["dep:pin-project-lite"]
 serde = ["dep:serde"]
 
 [dependencies]
-pin-project-lite = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [lints]

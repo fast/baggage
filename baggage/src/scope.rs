@@ -107,24 +107,13 @@ pub trait InBaggage: Future + Sized {
 
 impl<F: Future> InBaggage for F {}
 
-pin_project_lite::pin_project! {
-    /// A future that makes its bound snapshot current while polling and dropping the inner future.
-    #[must_use = "futures do nothing unless you `.await` or poll them"]
-    pub struct BaggageFuture<F> {
-        baggage: Baggage,
-        #[pin]
-        future: Option<F>,
-    }
-
-    impl<F> PinnedDrop for BaggageFuture<F> {
-        fn drop(this: Pin<&mut Self>) {
-            let mut this = this.project();
-            if this.future.is_some() {
-                let _guard = this.baggage.enter();
-                this.future.set(None);
-            }
-        }
-    }
+// Pinning is structural for future and non-structural for baggage: never move F out of future
+// once pinned (including in Drop), and rely on auto Unpin (F: Unpin).
+/// A future that makes its bound snapshot current while polling and dropping the inner future.
+#[must_use = "futures do nothing unless you `.await` or poll them"]
+pub struct BaggageFuture<F> {
+    baggage: Baggage,
+    future: Option<F>,
 }
 
 impl<F> BaggageFuture<F> {
@@ -134,20 +123,37 @@ impl<F> BaggageFuture<F> {
     }
 }
 
+impl<F> Drop for BaggageFuture<F> {
+    fn drop(&mut self) {
+        if self.future.is_some() {
+            let _guard = self.baggage.enter();
+            self.future = None;
+        }
+    }
+}
+
 impl<F: Future> Future for BaggageFuture<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut this = self.project();
-        let _guard = this.baggage.enter();
-        let poll = this
-            .future
+        // SAFETY: BaggageFuture is not #[repr(packed)] and auto Unpin requires F: Unpin.
+        // Drop assigns self.future = None in place without moving the pinned F.
+        #[expect(
+            unsafe_code,
+            reason = "structural pin projection of BaggageFuture::future"
+        )]
+        let (mut future, baggage) = unsafe {
+            let this = self.get_unchecked_mut();
+            (Pin::new_unchecked(&mut this.future), &this.baggage)
+        };
+        let _guard = baggage.enter();
+        let poll = future
             .as_mut()
             .as_pin_mut()
             .expect("BaggageFuture polled after completion")
             .poll(cx);
         if poll.is_ready() {
-            this.future.set(None);
+            future.set(None);
         }
         poll
     }
