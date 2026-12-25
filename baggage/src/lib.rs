@@ -48,9 +48,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write;
-use std::slice;
 use std::sync::Arc;
-use std::vec;
 
 mod header;
 pub use self::header::HEADER_NAME;
@@ -72,7 +70,7 @@ mod scope;
 /// Equality ignores member order but includes each member's properties in wire order.
 #[derive(Clone, Default)]
 pub struct Baggage {
-    members: Option<Arc<Vec<Member>>>,
+    storage: Storage,
 }
 
 impl fmt::Debug for Baggage {
@@ -83,18 +81,14 @@ impl fmt::Debug for Baggage {
 
 impl PartialEq for Baggage {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.members, &other.members) {
-            (None, None) => true,
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => true,
-            _ => {
-                self.len() == other.len()
-                    && self.members().iter().all(|m| {
-                        other.member(m.key.as_str()).is_some_and(|n| {
-                            m.value.as_str() == n.value.as_str() && m.properties == n.properties
-                        })
+        self.shares_storage(other)
+            || (self.len() == other.len()
+                && (0..self.len()).all(|i| {
+                    let m = self.member_at(i);
+                    other.member(m.key.as_bytes()).is_some_and(|n| {
+                        m.value.as_bytes() == n.value.as_bytes() && m.properties == n.properties
                     })
-            }
-        }
+                }))
     }
 }
 
@@ -104,7 +98,151 @@ impl Eq for Baggage {}
 struct Member {
     key: Text,
     value: Text,
-    properties: Vec<Property>,
+    properties: Box<[Property]>,
+}
+
+impl Member {
+    fn displayed(key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        Self {
+            key: Text::from_str(key.as_ref()),
+            value: Text::from_display(&value),
+            properties: Box::default(),
+        }
+    }
+
+    fn from_pair(
+        (key, value): (impl Into<Cow<'static, str>>, impl Into<Cow<'static, str>>),
+    ) -> Self {
+        Self {
+            key: Text::from_cow(key.into()),
+            value: Text::from_cow(value.into()),
+            properties: Box::default(),
+        }
+    }
+}
+
+fn upsert(entries: &mut Vec<Member>, member: Member) {
+    if let Some(old) = entries
+        .iter_mut()
+        .find(|m| m.key.as_bytes() == member.key.as_bytes())
+    {
+        *old = member;
+    } else {
+        entries.push(member);
+    }
+}
+
+const MAX_CHANGES: usize = 2;
+
+#[derive(Clone, Debug)]
+struct Change {
+    index: usize,
+    member: Member,
+}
+
+#[derive(Clone, Debug)]
+struct Delta {
+    base: Arc<[Member]>,
+    changes: [Option<Change>; MAX_CHANGES],
+    len: usize,
+}
+
+impl Delta {
+    fn member_at(&self, index: usize) -> &Member {
+        self.changes
+            .iter()
+            .flatten()
+            .find(|c| c.index == index)
+            .map_or_else(|| &self.base[index], |c| &c.member)
+    }
+
+    fn try_apply(&mut self, member: Member) -> Result<(), Member> {
+        let key = member.key.as_bytes();
+        if let Some(change) = self
+            .changes
+            .iter_mut()
+            .flatten()
+            .find(|c| c.member.key.as_bytes() == key)
+        {
+            change.member = member;
+            return Ok(());
+        }
+        let Some(slot) = self.changes.iter_mut().find(|slot| slot.is_none()) else {
+            return Err(member);
+        };
+        let index = self
+            .base
+            .iter()
+            .position(|m| m.key.as_bytes() == key)
+            .unwrap_or(self.len);
+        *slot = Some(Change { index, member });
+        self.len = self.len.max(index + 1);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+enum Storage {
+    #[default]
+    Empty,
+    Flat(Arc<[Member]>),
+    Delta(Arc<Delta>),
+}
+
+const STACK_MEMBERS: usize = 8;
+
+pub(crate) struct Builder {
+    inline: [Option<Member>; STACK_MEMBERS],
+    len: usize,
+    spill: Vec<Member>,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Self {
+            inline: [const { None }; STACK_MEMBERS],
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, member: Member) {
+        if !self.spill.is_empty() {
+            upsert(&mut self.spill, member);
+            return;
+        }
+        if let Some(old) = self.inline[..self.len]
+            .iter_mut()
+            .flatten()
+            .find(|m| m.key.as_bytes() == member.key.as_bytes())
+        {
+            *old = member;
+        } else if self.len < STACK_MEMBERS {
+            self.inline[self.len] = Some(member);
+            self.len += 1;
+        } else {
+            self.spill.reserve(STACK_MEMBERS + 1);
+            self.spill
+                .extend(self.inline.iter_mut().map(|slot| slot.take().unwrap()));
+            self.spill.push(member);
+        }
+    }
+
+    fn finish(mut self) -> Baggage {
+        if self.len == 0 {
+            return Baggage::new();
+        }
+        let entries = if self.spill.is_empty() {
+            (0..self.len)
+                .map(|i| self.inline[i].take().unwrap())
+                .collect()
+        } else {
+            Arc::from(self.spill)
+        };
+        Baggage {
+            storage: Storage::Flat(entries),
+        }
+    }
 }
 
 const INLINE_CAP: usize = 3 * size_of::<usize>() - 2;
@@ -163,7 +301,15 @@ impl Text {
         }
     }
 
-    fn into_cow(self) -> Cow<'static, str> {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Static(s) => s.as_bytes(),
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Shared(s) => s.as_bytes(),
+        }
+    }
+
+    fn to_cow(&self) -> Cow<'static, str> {
         match self {
             Self::Static(s) => Cow::Borrowed(s),
             _ => Cow::Owned(self.as_str().to_owned()),
@@ -243,41 +389,86 @@ impl Property {
 impl Baggage {
     /// Creates an empty snapshot without allocating.
     pub const fn new() -> Self {
-        Self { members: None }
+        Self {
+            storage: Storage::Empty,
+        }
     }
 
-    fn members(&self) -> &[Member] {
-        self.members.as_deref().map_or(&[], Vec::as_slice)
+    fn shares_storage(&self, other: &Self) -> bool {
+        match (&self.storage, &other.storage) {
+            (Storage::Empty, Storage::Empty) => true,
+            (Storage::Flat(a), Storage::Flat(b)) => Arc::ptr_eq(a, b),
+            (Storage::Delta(a), Storage::Delta(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
-    fn member(&self, key: &str) -> Option<&Member> {
-        self.members().iter().find(|m| m.key.as_str() == key)
+    pub(crate) fn member_at(&self, index: usize) -> &Member {
+        match &self.storage {
+            Storage::Empty => unreachable!(),
+            Storage::Flat(entries) => &entries[index],
+            Storage::Delta(delta) => delta.member_at(index),
+        }
+    }
+
+    fn member(&self, key: &[u8]) -> Option<&Member> {
+        match &self.storage {
+            Storage::Empty => None,
+            Storage::Flat(entries) => entries.iter().find(|m| m.key.as_bytes() == key),
+            Storage::Delta(delta) => delta
+                .changes
+                .iter()
+                .flatten()
+                .map(|c| &c.member)
+                .find(|m| m.key.as_bytes() == key)
+                .or_else(|| delta.base.iter().find(|m| m.key.as_bytes() == key)),
+        }
     }
 
     /// Returns the number of distinct keys.
     pub fn len(&self) -> usize {
-        self.members().len()
+        match &self.storage {
+            Storage::Empty => 0,
+            Storage::Flat(entries) => entries.len(),
+            Storage::Delta(delta) => delta.len,
+        }
     }
 
     /// Returns whether the snapshot contains no members.
     pub fn is_empty(&self) -> bool {
-        self.members().is_empty()
+        self.len() == 0
     }
 
     /// Returns the decoded value for `key`, if present.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.member(key).map(|m| m.value.as_str())
+        self.member(key.as_bytes()).map(|m| m.value.as_str())
     }
 
     /// Returns the properties in wire order, or `None` when the key is absent.
     pub fn properties(&self, key: &str) -> Option<&[Property]> {
-        self.member(key).map(|m| m.properties.as_slice())
+        self.member(key.as_bytes()).map(|m| m.properties.as_ref())
     }
 
     /// Returns a snapshot with `key` set to the displayed value, clearing its properties.
     #[must_use]
     pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        self.with_many([(key, value)])
+        let member = Member::displayed(key, value);
+        let key = member.key.as_bytes();
+        let entries: Arc<[Member]> = match &self.storage {
+            Storage::Empty => Arc::from([member]),
+            Storage::Flat(entries) if entries.len() <= MAX_CHANGES => match entries.as_ref() {
+                [a] if a.key.as_bytes() == key => Arc::from([member]),
+                [a] => Arc::from([a.clone(), member]),
+                [a, b] if a.key.as_bytes() == key => Arc::from([member, b.clone()]),
+                [a, b] if b.key.as_bytes() == key => Arc::from([a.clone(), member]),
+                [a, b] => Arc::from([a.clone(), b.clone(), member]),
+                _ => unreachable!(),
+            },
+            _ => return self.update_members(std::iter::once(member)),
+        };
+        Self {
+            storage: Storage::Flat(entries),
+        }
     }
 
     /// Returns a snapshot with the pairs applied in order, clearing properties on updated keys.
@@ -288,35 +479,85 @@ impl Baggage {
         V: fmt::Display,
         I: IntoIterator<Item = (K, V)>,
     {
-        let mut next = self.clone();
-        for (key, value) in pairs {
-            next.insert_member(Member {
-                key: Text::from_str(key.as_ref()),
-                value: Text::from_display(&value),
-                properties: Vec::new(),
-            });
+        self.update_members(pairs.into_iter().map(|(k, v)| Member::displayed(k, v)))
+    }
+
+    fn update_members(&self, iter: impl IntoIterator<Item = Member>) -> Self {
+        let mut iter = iter.into_iter();
+        let Some(first) = iter.next() else {
+            return self.clone();
+        };
+        let mut iter = std::iter::once(first).chain(iter);
+        let mut delta = match &self.storage {
+            Storage::Flat(base) if base.len() > MAX_CHANGES => Delta {
+                base: base.clone(),
+                changes: [const { None }; MAX_CHANGES],
+                len: base.len(),
+            },
+            Storage::Delta(delta) => (**delta).clone(),
+            _ => {
+                let mut builder = Builder::new();
+                for i in 0..self.len() {
+                    builder.push(self.member_at(i).clone());
+                }
+                for member in iter {
+                    builder.push(member);
+                }
+                return builder.finish();
+            }
+        };
+        while let Some(member) = iter.next() {
+            if let Err(member) = delta.try_apply(member) {
+                let mut entries = Vec::with_capacity(delta.len + 1 + iter.size_hint().0);
+                entries.extend((0..delta.len).map(|i| delta.member_at(i).clone()));
+                upsert(&mut entries, member);
+                for member in iter {
+                    upsert(&mut entries, member);
+                }
+                return Self {
+                    storage: Storage::Flat(Arc::from(entries)),
+                };
+            }
         }
-        next
+        Self {
+            storage: Storage::Delta(Arc::new(delta)),
+        }
     }
 
     /// Returns a snapshot without `key` or its properties, sharing the original if absent.
     #[must_use]
     pub fn without(&self, key: &str) -> Self {
-        let mut next = self.clone();
-        next.remove_member(key);
-        next
+        self.position(key)
+            .map_or_else(|| self.clone(), |pos| self.without_at(pos))
+    }
+
+    fn position(&self, key: &str) -> Option<usize> {
+        (0..self.len()).find(|&i| self.member_at(i).key.as_bytes() == key.as_bytes())
+    }
+
+    fn without_at(&self, pos: usize) -> Self {
+        if self.len() == 1 {
+            return Self::new();
+        }
+        let entries = (0..self.len() - 1)
+            .map(|i| self.member_at(if i < pos { i } else { i + 1 }).clone())
+            .collect();
+        Self {
+            storage: Storage::Flat(entries),
+        }
     }
 
     /// Copies values and properties from `other`, replacing existing keys in place and
     /// appending new keys in their original order.
     pub fn extend_from(&mut self, other: &Self) {
+        if other.is_empty() || self.shares_storage(other) {
+            return;
+        }
         if self.is_empty() {
             *self = other.clone();
             return;
         }
-        for member in other.members() {
-            self.insert_member(member.clone());
-        }
+        *self = self.update_members((0..other.len()).map(|i| other.member_at(i).clone()));
     }
 
     /// Sets a value, clearing any previous properties and returning the previous value.
@@ -357,49 +598,63 @@ impl Baggage {
             value: Text::from_cow(value.into()),
             properties: properties.into_iter().collect(),
         })
-        .map(Text::into_cow)
+        .map(|value| value.to_cow())
     }
 
     fn insert_member(&mut self, member: Member) -> Option<Text> {
-        let members = Arc::make_mut(self.members.get_or_insert_default());
-        if let Some(old) = members
-            .iter_mut()
-            .find(|m| m.key.as_str() == member.key.as_str())
+        let prev = self.member(member.key.as_bytes()).map(|m| m.value.clone());
+        let member = if let Storage::Delta(delta) = &mut self.storage
+            && Arc::strong_count(delta) == 1
         {
-            return Some(std::mem::replace(old, member).value);
-        }
-        members.push(member);
-        None
+            match Arc::make_mut(delta).try_apply(member) {
+                Ok(()) => return prev,
+                Err(member) => member,
+            }
+        } else {
+            member
+        };
+        *self = self.update_members(std::iter::once(member));
+        prev
     }
 
     /// Removes a member and its properties, returning the previous value.
     pub fn remove(&mut self, key: &str) -> Option<Cow<'static, str>> {
-        self.remove_member(key).map(Text::into_cow)
-    }
-
-    fn remove_member(&mut self, key: &str) -> Option<Text> {
-        let members = self.members.as_mut()?;
-        let index = members.iter().position(|m| m.key.as_str() == key)?;
-        let value = Arc::make_mut(members).remove(index).value;
-        if members.is_empty() {
-            self.members = None;
-        }
+        let pos = self.position(key)?;
+        let value = self.member_at(pos).value.to_cow();
+        *self = self.without_at(pos);
         Some(value)
     }
 
     /// Keeps only the selected members, preserving their order and properties.
     pub fn retain(&mut self, mut keep: impl FnMut(&str, &str) -> bool) {
-        if let Some(members) = &mut self.members {
-            Arc::make_mut(members).retain(|m| keep(m.key.as_str(), m.value.as_str()));
-            if members.is_empty() {
-                self.members = None;
+        let mut selected = |i| {
+            let m = self.member_at(i);
+            keep(m.key.as_str(), m.value.as_str())
+        };
+        let Some(first_drop) = (0..self.len()).find(|&i| !selected(i)) else {
+            return;
+        };
+        let mut kept = Vec::with_capacity(self.len() - 1);
+        kept.extend((0..first_drop).map(|i| self.member_at(i).clone()));
+        for i in first_drop + 1..self.len() {
+            if selected(i) {
+                kept.push(self.member_at(i).clone());
             }
         }
+        self.storage = if kept.is_empty() {
+            Storage::Empty
+        } else {
+            Storage::Flat(Arc::from(kept))
+        };
     }
 
     /// Borrows key-value pairs in insertion order.
     pub fn iter(&self) -> Iter<'_> {
-        Iter(self.members().iter())
+        Iter {
+            baggage: self,
+            index: 0,
+            len: self.len(),
+        }
     }
 }
 
@@ -419,9 +674,11 @@ where
     V: Into<Cow<'static, str>>,
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
-        let mut baggage = Self::new();
-        baggage.extend(pairs);
-        baggage
+        let mut builder = Builder::new();
+        for pair in pairs {
+            builder.push(Member::from_pair(pair));
+        }
+        builder.finish()
     }
 }
 
@@ -431,25 +688,33 @@ where
     V: Into<Cow<'static, str>>,
 {
     fn extend<T: IntoIterator<Item = (K, V)>>(&mut self, pairs: T) {
-        for (key, value) in pairs {
-            self.insert(key, value);
-        }
+        *self = self.update_members(pairs.into_iter().map(Member::from_pair));
     }
 }
 
 /// Borrowed key-value pairs from [`Baggage::iter`].
 #[derive(Clone, Debug)]
-pub struct Iter<'a>(slice::Iter<'a, Member>);
+pub struct Iter<'a> {
+    baggage: &'a Baggage,
+    index: usize,
+    len: usize,
+}
 
 impl<'a> Iterator for Iter<'a> {
     type Item = (&'a str, &'a str);
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|m| (m.key.as_str(), m.value.as_str()))
+        if self.index == self.len {
+            return None;
+        }
+        let m = self.baggage.member_at(self.index);
+        self.index += 1;
+        Some((m.key.as_str(), m.value.as_str()))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        let remaining = self.len - self.index;
+        (remaining, Some(remaining))
     }
 }
 
@@ -466,40 +731,26 @@ impl<'a> IntoIterator for &'a Baggage {
 
 /// Key-value pairs that can outlive the original snapshot.
 #[derive(Debug)]
-pub struct IntoIter(Pairs);
-
-#[derive(Debug)]
-enum Pairs {
-    Owned(vec::IntoIter<Member>),
-    // A shared snapshot can carry wire metadata that a span will never consume.
-    Shared {
-        members: Arc<Vec<Member>>,
-        index: usize,
-    },
+pub struct IntoIter {
+    baggage: Baggage,
+    index: usize,
+    len: usize,
 }
 
 impl Iterator for IntoIter {
     type Item = (Cow<'static, str>, Cow<'static, str>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.0 {
-            Pairs::Owned(iter) => iter.next().map(|m| (m.key.into_cow(), m.value.into_cow())),
-            Pairs::Shared { members, index } => {
-                let member = members.get(*index)?;
-                *index += 1;
-                Some((
-                    member.key.clone().into_cow(),
-                    member.value.clone().into_cow(),
-                ))
-            }
+        if self.index == self.len {
+            return None;
         }
+        let m = self.baggage.member_at(self.index);
+        self.index += 1;
+        Some((m.key.to_cow(), m.value.to_cow()))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = match &self.0 {
-            Pairs::Owned(iter) => iter.len(),
-            Pairs::Shared { members, index } => members.len() - index,
-        };
+        let remaining = self.len - self.index;
         (remaining, Some(remaining))
     }
 }
@@ -511,11 +762,11 @@ impl IntoIterator for Baggage {
     type IntoIter = IntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
-        IntoIter(match self.members.map(Arc::try_unwrap) {
-            None => Pairs::Owned(vec::IntoIter::default()),
-            Some(Ok(members)) => Pairs::Owned(members.into_iter()),
-            Some(Err(members)) => Pairs::Shared { members, index: 0 },
-        })
+        IntoIter {
+            len: self.len(),
+            baggage: self,
+            index: 0,
+        }
     }
 }
 
@@ -523,6 +774,31 @@ impl IntoIterator for Baggage {
 impl serde::Serialize for Baggage {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Text;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Text, E> {
+                Ok(Text::from_str(v))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Text, E> {
+                Ok(Text::from_cow(Cow::Owned(v)))
+            }
+        }
+
+        deserializer.deserialize_string(Visitor)
     }
 }
 
@@ -542,11 +818,15 @@ impl<'de> serde::Deserialize<'de> for Baggage {
                 self,
                 mut map: A,
             ) -> Result<Baggage, A::Error> {
-                let mut baggage = Baggage::new();
-                while let Some((key, value)) = map.next_entry::<String, String>()? {
-                    baggage.insert(key, value);
+                let mut builder = Builder::new();
+                while let Some((key, value)) = map.next_entry::<Text, Text>()? {
+                    builder.push(Member {
+                        key,
+                        value,
+                        properties: Box::default(),
+                    });
                 }
-                Ok(baggage)
+                Ok(builder.finish())
             }
         }
 

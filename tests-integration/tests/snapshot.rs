@@ -35,6 +35,34 @@ fn derived_snapshots_keep_their_sources_and_clear_replaced_properties() {
 }
 
 #[test]
+fn delta_updates_preserve_order_and_metadata_across_compaction() {
+    let source = Baggage::from_header("a=1;x,b=2;y,c=3;z,d=4;keep");
+    let first = source.with("a", 5);
+    assert_eq!(first.properties("a"), Some([].as_slice()));
+    let mut bag = first.with_many([("b", 6), ("a", 7)]);
+    assert_eq!(bag.get("a"), Some("7"));
+    assert_eq!(bag.properties("b"), Some([].as_slice()));
+    assert_eq!(bag.insert("c", "8").as_deref(), Some("3"));
+    assert_eq!(bag.to_header().unwrap(), "a=7,b=6,c=8,d=4;keep");
+    assert_eq!(first.to_header().unwrap(), "a=5,b=2;y,c=3;z,d=4;keep");
+
+    bag.insert("e", "9");
+    bag.insert("f", "10");
+    assert_eq!(bag.insert("e", "11").as_deref(), Some("9"));
+    let expected = Baggage::from_header("a=7,b=6,c=8,d=4;keep,e=11,f=10");
+    bag.retain(|_, _| true);
+    assert_eq!(bag, expected);
+    assert!(bag.iter().eq(expected.iter()));
+    assert!(bag.clone().into_iter().eq(expected.into_iter()));
+
+    let mut removed = bag.clone();
+    assert_eq!(removed.remove("e").as_deref(), Some("11"));
+    assert_eq!(removed, bag.without("e"));
+    bag.retain(|key, _| key != "b" && key != "e");
+    assert_eq!(bag.to_header().unwrap(), "a=7,c=8,d=4;keep,f=10");
+}
+
+#[test]
 fn displayed_values_preserve_utf8_across_multiple_writes() {
     let large = "界".repeat(86);
     let bag = Baggage::new()

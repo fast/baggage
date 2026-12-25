@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::Baggage;
+use crate::Builder;
 use crate::Member;
 use crate::Property;
 use crate::Text;
@@ -77,7 +78,7 @@ impl Baggage {
     /// # Ok::<(), baggage::HeaderError>(())
     /// ```
     pub fn from_headers<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut baggage = Self::new();
+        let mut builder = Builder::new();
         let members = values.into_iter().flat_map(|value| value.split(','));
         let mut bytes = 0;
         for (index, raw) in members.take(MAX_MEMBERS).enumerate() {
@@ -86,10 +87,10 @@ impl Baggage {
                 break;
             }
             if let Some(member) = parse_member(raw) {
-                baggage.insert_member(member);
+                builder.push(member);
             }
         }
-        baggage
+        builder.finish()
     }
 
     /// Encodes the complete snapshot as a `baggage` field value in insertion order.
@@ -106,7 +107,8 @@ impl Baggage {
             return Err(HeaderError::TooManyMembers);
         }
         let mut out = String::new();
-        for member in self.members() {
+        for i in 0..self.len() {
+            let member = self.member_at(i);
             if !out.is_empty() {
                 out.push(',');
             }
@@ -137,7 +139,7 @@ fn parse_member(raw: &str) -> Option<Member> {
     Some(Member {
         key: Text::from_str(key),
         value,
-        properties,
+        properties: properties.into_boxed_slice(),
     })
 }
 
