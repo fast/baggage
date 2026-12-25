@@ -154,7 +154,7 @@ impl Drop for Record<'_> {
 }
 
 #[test]
-fn named_future_exposes_its_snapshot_and_drops_locals_in_it_on_completion() {
+fn named_future_drops_locals_in_its_snapshot_on_completion() {
     let caller = Baggage::from([("id", "caller")]);
     let _guard = caller.enter();
     let bound = Baggage::from([("id", "task")]);
@@ -163,7 +163,6 @@ fn named_future_exposes_its_snapshot_and_drops_locals_in_it_on_completion() {
         let _record = Record(&mut seen);
     }
     .with_baggage(bound.clone());
-    assert_eq!(task.baggage(), &bound);
     assert_eq!(poll_once(pin!(task)), Poll::Ready(()));
     assert_eq!(seen, Some(bound));
     assert_eq!(Baggage::current(), caller);
@@ -195,6 +194,7 @@ fn a_mutable_borrow_into_the_future_survives_repolling_and_cancellation() {
     let task = async {
         let mut seen = None;
         let _record = Record(&mut seen);
+        *_record.0 = Some(Baggage::new());
         pending::<()>().await;
     };
     let mut task = pin!(task.in_baggage());

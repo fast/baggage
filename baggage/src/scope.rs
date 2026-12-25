@@ -48,7 +48,8 @@ impl Drop for BaggageGuard {
 impl Baggage {
     /// Captures the innermost active snapshot, or an empty one outside a scope.
     ///
-    /// New threads and independently spawned tasks start without the caller's baggage.
+    /// New threads and tasks spawned onto another executor do not inherit the caller's baggage.
+    /// Tasks polled inline on this thread can still see its active snapshot.
     /// During thread teardown an unavailable context reads as empty.
     pub fn current() -> Self {
         CURRENT
@@ -116,15 +117,10 @@ pub struct BaggageFuture<F> {
     future: Option<F>,
 }
 
-impl<F> BaggageFuture<F> {
-    /// Returns the snapshot bound to this future.
-    pub fn baggage(&self) -> &Baggage {
-        &self.baggage
-    }
-}
-
 impl<F> Drop for BaggageFuture<F> {
     fn drop(&mut self) {
+        // Match the discriminant directly. is_some() would create an &Option<F> and retag
+        // a suspended coroutine as shared, invalidating its internal &mut self-borrows.
         let Some(_) = self.future else {
             return;
         };
