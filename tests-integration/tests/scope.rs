@@ -57,7 +57,10 @@ fn dropping_guards_out_of_order_skips_expired_snapshots() {
     let inner = Baggage::new().with("id", "inner").enter();
     drop(middle);
     assert_eq!(Baggage::current().get("id"), Some("inner"));
+    let next = Baggage::new().with("id", "next").enter();
     drop(inner);
+    assert_eq!(Baggage::current().get("id"), Some("next"));
+    drop(next);
     assert_eq!(Baggage::current().get("id"), Some("base"));
     drop(base);
     assert!(Baggage::current().is_empty());

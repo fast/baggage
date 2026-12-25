@@ -21,27 +21,25 @@ use std::rc::Rc;
 use crate::Baggage;
 
 thread_local! {
-    static CURRENT: RefCell<Vec<Option<Baggage>>> = const { RefCell::new(Vec::new()) };
+    static CURRENT: RefCell<Vec<(u64, Baggage)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Keeps a snapshot active on the current thread until this guard is dropped.
 #[must_use = "Keep the guard alive for synchronous work and drop it before awaiting."]
 pub struct BaggageGuard {
-    index: Option<usize>,
+    id: Option<u64>,
     thread: PhantomData<Rc<()>>,
 }
 
 impl Drop for BaggageGuard {
     fn drop(&mut self) {
-        let Some(index) = self.index else {
+        let Some(id) = self.id else {
             return;
         };
         let _ = CURRENT.try_with(|slot| {
             let mut stack = slot.borrow_mut();
-            stack[index] = None;
-            while matches!(stack.last(), Some(None)) {
-                stack.pop();
-            }
+            let index = stack.iter().rposition(|(active, _)| *active == id)?;
+            Some(stack.remove(index))
         });
     }
 }
@@ -54,8 +52,8 @@ impl Baggage {
     pub fn current() -> Self {
         CURRENT
             .try_with(|slot| match slot.borrow().last() {
-                Some(Some(baggage)) => baggage.clone(),
-                _ => Self::new(),
+                Some((_, baggage)) => baggage.clone(),
+                None => Self::new(),
             })
             .unwrap_or_default()
     }
@@ -64,14 +62,14 @@ impl Baggage {
     ///
     /// Drop the guard before any `.await`. Use [`InBaggage`] to bind a future instead.
     pub fn enter(&self) -> BaggageGuard {
-        let index = CURRENT.try_with(|slot| {
+        let id = CURRENT.try_with(|slot| {
             let mut stack = slot.borrow_mut();
-            let index = stack.len();
-            stack.push(Some(self.clone()));
-            index
+            let id = stack.last().map_or(0, |(id, _)| id + 1);
+            stack.push((id, self.clone()));
+            id
         });
         BaggageGuard {
-            index: index.ok(),
+            id: id.ok(),
             thread: PhantomData,
         }
     }
