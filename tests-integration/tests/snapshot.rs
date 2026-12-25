@@ -60,7 +60,6 @@ fn delta_updates_preserve_order_and_metadata_across_compaction() {
     bag.retain(|_, _| true);
     assert_eq!(bag, expected);
     assert!(bag.iter().eq(expected.iter()));
-    assert!(bag.clone().into_iter().eq(expected.into_iter()));
 
     let mut removed = bag.clone();
     assert_eq!(removed.remove("e").as_deref(), Some("11"));
@@ -136,17 +135,12 @@ fn editing_a_snapshot_keeps_the_source_and_unrelated_metadata_intact() {
 }
 
 #[test]
-fn borrowed_and_owned_pairs_exclude_properties_and_agree_on_order() {
+fn borrowed_pairs_keep_insertion_order_and_leave_properties_intact() {
     let bag = Baggage::from_header("env=prod;source=edge,Env=dev,env=stage;internal");
-    let borrowed: Vec<_> = bag.iter().collect();
-    assert_eq!(borrowed, [("env", "stage"), ("Env", "dev")]);
-    let owned: Vec<_> = bag.clone().into_iter().collect();
-    assert!(
-        owned
-            .iter()
-            .map(|(k, v)| (k.as_ref(), v.as_ref()))
-            .eq(borrowed)
-    );
+    let mut pairs = Vec::new();
+    for (key, value) in &bag {
+        pairs.push((key, value));
+    }
+    assert_eq!(pairs, [("env", "stage"), ("Env", "dev")]);
     assert_eq!(bag.to_header().unwrap(), "env=stage;internal,Env=dev");
-    assert!(bag.into_iter().eq(owned));
 }

@@ -5,6 +5,7 @@
 ### Breaking changes
 
 - Remove `Baggage::scope`, `Baggage::scope_async` and `Baggage::current`.
+- Remove `IntoIter` and consuming iteration over `Baggage`. Iterate over `&bag` to borrow pairs and use `bag.extend_from(&other)` to merge snapshots with their properties.
 
 ### New features
 

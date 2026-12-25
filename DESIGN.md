@@ -23,7 +23,7 @@ The crate owns the snapshot and the W3C field codec. It uses only the standard l
 
 ## Snapshots and typed values
 
-A snapshot has one string value per case-sensitive key, in insertion order. Each member can also have ordered wire properties. Clones share storage until a write. A synchronous visitor can borrow pairs through `&Baggage`. Consuming a `Baggage` yields pairs that can outlive it, which lets a span retain them. Use `properties(key)` to read metadata separately.
+A snapshot has one string value per case-sensitive key, in insertion order. Each member can also have ordered wire properties. Clones share storage until a write. Iterate over `&Baggage` to borrow pairs. Copy the strings when a consumer needs to retain them. Use `properties(key)` to read metadata separately.
 
 ```rust
 use baggage::Baggage;
@@ -41,7 +41,7 @@ Keep typed application state in a request struct, a framework extension or a log
 
 ## Execution boundaries
 
-Pass a snapshot directly, store it in a framework extension or bind it with [scopes](https://github.com/fast/scopes). Capture it before submitting work to a thread or independent task. Put the snapshot in each queued message. Derive one snapshot per branch or item and return updates explicitly to the caller.
+Pass a snapshot directly, store it in a framework extension or bind it with [scopes](https://github.com/monotelemetry/scopes). Capture it before submitting work to a thread or independent task. Put the snapshot in each queued message. Derive one snapshot per branch or item and return updates explicitly to the caller.
 
 ## Framework adapters
 
@@ -53,7 +53,7 @@ Migrate a portable key by moving its writer to the request boundary and removing
 
 ### Fastrace
 
-Keep the trace parent and sampling bit in `SpanContext`. A span can copy selected strings from the snapshot once when the application attaches them. Its children choose independently. W3C member properties describe a member on the wire and do not become Fastrace span properties. The [Fastrace example](examples/src/fastrace.rs) uses `add_properties(|| job)` when every field is approved.
+Keep the trace parent and sampling bit in `SpanContext`. A span can copy selected strings from the snapshot once when the application attaches them. Its children choose independently. W3C member properties describe a member on the wire and do not become Fastrace span properties. The [Fastrace example](examples/src/fastrace.rs) copies the approved fields inside the `add_properties` callback.
 
 ### Tower, Axum and streaming bodies
 

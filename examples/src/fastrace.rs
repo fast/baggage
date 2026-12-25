@@ -26,7 +26,10 @@ fn main() {
     let job = Baggage::from([("job_id", "j-42"), ("queue", "imports")]);
     {
         let span = Span::root("import", SpanContext::random());
-        span.add_properties(|| job);
+        span.add_properties(|| {
+            job.iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        });
     }
 
     fastrace::flush();

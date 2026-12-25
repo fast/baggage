@@ -41,9 +41,9 @@ Read one `baggage` field with `Baggage::from_header` or pass repeated fields in 
 
 - [Propagation](examples/src/propagation.rs) carries a job ID to another thread and forwards selected fields.
 - [Logforth](examples/src/logforth.rs) borrows fields from the request snapshot when the logger visits its context.
-- [Fastrace](examples/src/fastrace.rs) attaches owned pairs to a span with `span.add_properties(|| job)`.
+- [Fastrace](examples/src/fastrace.rs) copies string pairs into a span when recording is enabled.
 
-Both forms of iteration expose only the string pairs. Wire properties stay available through `properties`. The application chooses what reaches a log record or span.
+Iterate over `&Baggage` to borrow string pairs. Use `properties(key)` to inspect wire metadata and `extend_from(&other)` to preserve it when merging snapshots.
 
 ## Development
 

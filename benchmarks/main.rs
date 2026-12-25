@@ -36,10 +36,12 @@ fn main() {
             collect_spans(&request);
         });
     }
-    measure("span/owned", 400_000, || {
+    measure("span/incoming", 400_000, || {
         let request = Baggage::from_header(black_box(PLAIN));
         let collector = LocalCollector::start();
-        drop(LocalSpan::enter_with_local_parent("import").with_properties(|| request));
+        drop(
+            LocalSpan::enter_with_local_parent("import").with_properties(|| span_fields(&request)),
+        );
         black_box(collector.collect());
     });
     measure("forward", 400_000, || {
@@ -53,9 +55,15 @@ fn main() {
 fn collect_spans(request: &Baggage) {
     let collector = LocalCollector::start();
     for _ in 0..16 {
-        drop(LocalSpan::enter_with_local_parent("batch").with_properties(|| request.clone()));
+        drop(LocalSpan::enter_with_local_parent("batch").with_properties(|| span_fields(request)));
     }
     black_box(collector.collect());
+}
+
+fn span_fields(request: &Baggage) -> impl Iterator<Item = (String, String)> {
+    request
+        .iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
 }
 
 fn measure(name: &str, requests: usize, run: impl Fn()) {
