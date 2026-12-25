@@ -20,8 +20,12 @@ fn derived_snapshots_keep_their_sources_and_clear_replaced_properties() {
     static EMPTY: Baggage = Baggage::new();
     let key = String::from("id");
     let source = Baggage::from_header("id=1;opaque,region=eu;source=edge");
-    let updated = source.with(&key, 2);
-    let child = updated.with_many([("stage", 3), ("region", 4), ("stage", 5)]);
+    let updated = source.clone().with(&key, 2);
+    let mut child = updated
+        .clone()
+        .with("stage", 3)
+        .with("region", 4)
+        .with("stage", 5);
 
     assert_eq!(
         source.to_header().unwrap(),
@@ -29,9 +33,12 @@ fn derived_snapshots_keep_their_sources_and_clear_replaced_properties() {
     );
     assert_eq!(updated.to_header().unwrap(), "id=2,region=eu;source=edge");
     assert_eq!(child.to_header().unwrap(), "id=2,region=4,stage=5");
-    assert_eq!(child.without("region").to_header().unwrap(), "id=2,stage=5");
-    assert_eq!(child.without("missing"), child);
-    assert_eq!(EMPTY.with("id", 1).without("id"), EMPTY);
+    assert_eq!(child.remove("region").as_deref(), Some("4"));
+    assert_eq!(child.remove("missing"), None);
+    assert_eq!(child.to_header().unwrap(), "id=2,stage=5");
+    let mut single = EMPTY.clone().with("id", 1);
+    assert_eq!(single.remove("id").as_deref(), Some("1"));
+    assert_eq!(single, EMPTY);
 }
 
 #[test]
@@ -39,7 +46,7 @@ fn delta_updates_preserve_order_and_metadata_across_compaction() {
     let source = Baggage::from_header("a=1;x,b=2;y,c=3;z,d=4;keep");
     let first = source.with("a", 5);
     assert_eq!(first.properties("a"), Some([].as_slice()));
-    let mut bag = first.with_many([("b", 6), ("a", 7)]);
+    let mut bag = first.clone().with("b", 6).with("a", 7);
     assert_eq!(bag.get("a"), Some("7"));
     assert_eq!(bag.properties("b"), Some([].as_slice()));
     assert_eq!(bag.insert("c", "8").as_deref(), Some("3"));
@@ -57,7 +64,7 @@ fn delta_updates_preserve_order_and_metadata_across_compaction() {
 
     let mut removed = bag.clone();
     assert_eq!(removed.remove("e").as_deref(), Some("11"));
-    assert_eq!(removed, bag.without("e"));
+    assert_eq!(removed.to_header().unwrap(), "a=7,b=6,c=8,d=4;keep,f=10");
     bag.retain(|key, _| key != "b" && key != "e");
     assert_eq!(bag.to_header().unwrap(), "a=7,c=8,d=4;keep,f=10");
 }
@@ -87,7 +94,7 @@ fn merging_preserves_wire_metadata_and_equality_ignores_member_order() {
         bag,
         Baggage::from_header("region=eu,job=read;batch,env=dev,id=2;opaque;label=")
     );
-    assert_ne!(bag, bag.with("id", 2));
+    assert_ne!(bag, bag.clone().with("id", 2));
 }
 
 #[test]

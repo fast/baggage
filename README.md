@@ -18,7 +18,10 @@ use baggage::HeaderError;
 
 fn main() -> Result<(), HeaderError> {
     let request = Baggage::from([("request_id", "r-42")]);
-    let header = request.scope(prepare_job)?;
+    let header = {
+        let _guard = request.enter();
+        prepare_job()?
+    };
     assert_eq!(header, "request_id=r-42,queue=image%20jobs");
     assert!(Baggage::current().is_empty());
     Ok(())
@@ -33,9 +36,9 @@ fn prepare_job() -> Result<String, HeaderError> {
 
 ## Scope and propagation
 
-Pass a `Baggage` directly or use `scope` to make a snapshot visible to nested calls. Each scope installs its entire snapshot and restores the previous one on exit. To inherit fields, start with `Baggage::current()` and edit the returned copy or derive a new snapshot with `with`, `with_many`, and `without`. Clones share data until a write.
+Pass a `Baggage` directly or hold the guard from `bag.enter()` to make the snapshot visible to nested calls on this thread. Drop the guard before any `.await`. To inherit fields, start with `Baggage::current().with("region", "eu")`. The builder consumes its snapshot. Use `bag.clone().with(...)` to keep the original. Clones share data until a write.
 
-For async work, `bag.scope_async(future)` installs the snapshot during each poll and restores the thread's previous context before yielding. Capture `Baggage::current()` before spawning a task and wrap the task's future explicitly. A new thread can use the same snapshot with `scope`.
+Import `baggage::InBaggage` and call `future.in_baggage()` before spawning to capture the current snapshot, or `future.with_baggage(bag)` to supply one. The snapshot is active during each poll and when the future is dropped, including cancellation.
 
 Disable default features (`default-features = false`) when another library manages the active scope and only the `Baggage` snapshot and W3C header codec are needed. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
 

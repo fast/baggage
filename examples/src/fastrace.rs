@@ -24,10 +24,11 @@ fn main() {
     fastrace::set_reporter(ConsoleReporter, Config::default());
 
     let job = Baggage::from([("job_id", "j-42"), ("queue", "imports")]);
-    job.scope(|| {
+    {
+        let _guard = job.enter();
         let span = Span::root("import", SpanContext::random());
         span.add_properties(Baggage::current);
-    });
+    }
 
     fastrace::flush();
 }

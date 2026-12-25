@@ -18,7 +18,7 @@
 //! Request-scoped key-value pairs and [W3C Baggage](https://www.w3.org/TR/baggage/) propagation.
 //!
 //! Pass a [`Baggage`] snapshot directly or use the default `scope` feature to make it available
-//! to nested calls through `Baggage::scope`, `Baggage::scope_async` and `Baggage::current`.
+//! to nested calls through `Baggage::enter`, `Baggage::current` and `InBaggage`.
 //! The optional `serde` feature serializes and deserializes string maps without wire properties.
 //! Reading or changing a snapshot does not require an active trace or an async runtime.
 //!
@@ -33,11 +33,12 @@
 //! use baggage::Baggage;
 //!
 //! let request = Baggage::from([("request_id", "r-42")]);
-//! let outgoing = request.scope(|| {
-//!     let mut next = Baggage::current();
-//!     next.insert("region", "west coast");
-//!     next.to_header()
-//! })?;
+//! let outgoing = {
+//!     let _guard = request.enter();
+//!     Baggage::current()
+//!         .with("region", "west coast")
+//!         .to_header()?
+//! };
 //!
 //! assert_eq!(outgoing, "request_id=r-42,region=west%20coast");
 //! assert_eq!(request.get("region"), None);
@@ -58,6 +59,10 @@ pub use self::header::MAX_MEMBERS;
 
 #[cfg(feature = "scope")]
 mod scope;
+#[cfg(feature = "scope")]
+pub use self::scope::BaggageGuard;
+#[cfg(feature = "scope")]
+pub use self::scope::InBaggage;
 
 /// An ordered set of case-sensitive string keys and values associated with a request.
 ///
@@ -451,10 +456,33 @@ impl Baggage {
 
     /// Returns a snapshot with `key` set to the displayed value, clearing its properties.
     #[must_use]
-    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        let member = Member::displayed(key, value);
+    pub fn with(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        self.set_member(Member::displayed(key, value));
+        self
+    }
+
+    fn set_member(&mut self, member: Member) {
+        if let Storage::Flat(entries) = &mut self.storage
+            && let Some(entries) = Arc::get_mut(entries)
+            && let Some(entry) = entries
+                .iter_mut()
+                .find(|m| m.key.as_bytes() == member.key.as_bytes())
+        {
+            *entry = member;
+            return;
+        }
+        let member = if let Storage::Delta(delta) = &mut self.storage
+            && let Some(delta) = Arc::get_mut(delta)
+        {
+            match delta.try_apply(member) {
+                Ok(()) => return,
+                Err(member) => member,
+            }
+        } else {
+            member
+        };
         let key = member.key.as_bytes();
-        let entries: Arc<[Member]> = match &self.storage {
+        let entries = match &self.storage {
             Storage::Empty => Arc::from([member]),
             Storage::Flat(entries) if entries.len() <= MAX_CHANGES => match entries.as_ref() {
                 [a] if a.key.as_bytes() == key => Arc::from([member]),
@@ -464,22 +492,12 @@ impl Baggage {
                 [a, b] => Arc::from([a.clone(), b.clone(), member]),
                 _ => unreachable!(),
             },
-            _ => return self.update_members(std::iter::once(member)),
+            _ => {
+                *self = self.update_members(std::iter::once(member));
+                return;
+            }
         };
-        Self {
-            storage: Storage::Flat(entries),
-        }
-    }
-
-    /// Returns a snapshot with the pairs applied in order, clearing properties on updated keys.
-    #[must_use]
-    pub fn with_many<K, V, I>(&self, pairs: I) -> Self
-    where
-        K: AsRef<str>,
-        V: fmt::Display,
-        I: IntoIterator<Item = (K, V)>,
-    {
-        self.update_members(pairs.into_iter().map(|(k, v)| Member::displayed(k, v)))
+        self.storage = Storage::Flat(entries);
     }
 
     fn update_members(&self, iter: impl IntoIterator<Item = Member>) -> Self {
@@ -521,29 +539,6 @@ impl Baggage {
         }
         Self {
             storage: Storage::Delta(Arc::new(delta)),
-        }
-    }
-
-    /// Returns a snapshot without `key` or its properties, sharing the original if absent.
-    #[must_use]
-    pub fn without(&self, key: &str) -> Self {
-        self.position(key)
-            .map_or_else(|| self.clone(), |pos| self.without_at(pos))
-    }
-
-    fn position(&self, key: &str) -> Option<usize> {
-        (0..self.len()).find(|&i| self.member_at(i).key.as_bytes() == key.as_bytes())
-    }
-
-    fn without_at(&self, pos: usize) -> Self {
-        if self.len() == 1 {
-            return Self::new();
-        }
-        let entries = (0..self.len() - 1)
-            .map(|i| self.member_at(if i < pos { i } else { i + 1 }).clone())
-            .collect();
-        Self {
-            storage: Storage::Flat(entries),
         }
     }
 
@@ -593,35 +588,28 @@ impl Baggage {
         value: impl Into<Cow<'static, str>>,
         properties: impl IntoIterator<Item = Property>,
     ) -> Option<Cow<'static, str>> {
-        self.insert_member(Member {
-            key: Text::from_cow(key.into()),
+        let key = Text::from_cow(key.into());
+        let previous = self.member(key.as_bytes()).map(|m| m.value.to_cow());
+        self.set_member(Member {
+            key,
             value: Text::from_cow(value.into()),
             properties: properties.into_iter().collect(),
-        })
-        .map(|value| value.to_cow())
-    }
-
-    fn insert_member(&mut self, member: Member) -> Option<Text> {
-        let prev = self.member(member.key.as_bytes()).map(|m| m.value.clone());
-        let member = if let Storage::Delta(delta) = &mut self.storage
-            && Arc::strong_count(delta) == 1
-        {
-            match Arc::make_mut(delta).try_apply(member) {
-                Ok(()) => return prev,
-                Err(member) => member,
-            }
-        } else {
-            member
-        };
-        *self = self.update_members(std::iter::once(member));
-        prev
+        });
+        previous
     }
 
     /// Removes a member and its properties, returning the previous value.
     pub fn remove(&mut self, key: &str) -> Option<Cow<'static, str>> {
-        let pos = self.position(key)?;
+        let pos = (0..self.len()).find(|&i| self.member_at(i).key.as_bytes() == key.as_bytes())?;
         let value = self.member_at(pos).value.to_cow();
-        *self = self.without_at(pos);
+        self.storage = if self.len() == 1 {
+            Storage::Empty
+        } else {
+            let entries = (0..self.len() - 1)
+                .map(|i| self.member_at(if i < pos { i } else { i + 1 }).clone())
+                .collect();
+            Storage::Flat(entries)
+        };
         Some(value)
     }
 
