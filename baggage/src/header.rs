@@ -12,17 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Baggage;
 use crate::Member;
 use crate::Property;
+use crate::Text;
 
 /// The lowercase HTTP field name for W3C Baggage.
 pub const HEADER_NAME: &str = "baggage";
 
-const MAX_MEMBERS: usize = 64;
-const MAX_BYTES: usize = 8192;
+/// Maximum number of members in a W3C Baggage header.
+pub const MAX_MEMBERS: usize = 64;
+
+/// Maximum encoded field size in bytes, including separators and properties.
+pub const MAX_BYTES: usize = 8192;
 
 /// Why a snapshot cannot be sent as one W3C Baggage header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,11 +106,11 @@ impl Baggage {
             return Err(HeaderError::TooManyMembers);
         }
         let mut out = String::new();
-        for member in self.members.iter() {
+        for member in self.members() {
             if !out.is_empty() {
                 out.push(',');
             }
-            write_pair(&mut out, &member.key, Some(&member.value))?;
+            write_pair(&mut out, member.key.as_str(), Some(member.value.as_str()))?;
             for property in &member.properties {
                 out.push(';');
                 write_pair(&mut out, &property.key, property.value.as_deref())?;
@@ -119,24 +124,26 @@ fn parse_member(raw: &str) -> Option<Member> {
     let mut parts = raw.split(';');
     let (key, value) = parts.next()?.split_once('=')?;
     let key = parse_key(key)?;
-    let value = decode(value)?;
+    let value = decode_text(value)?;
     let mut properties = Vec::new();
     for property in parts {
         properties.push(match property.split_once('=') {
-            Some((key, value)) => Property::new(parse_key(key)?, decode(value)?),
-            None => Property::flag(parse_key(property)?),
+            Some((key, value)) => {
+                Property::new(parse_key(key)?.to_owned(), decode(value)?.into_owned())
+            }
+            None => Property::flag(parse_key(property)?.to_owned()),
         });
     }
     Some(Member {
-        key: key.into(),
-        value: value.into(),
+        key: Text::from_str(key),
+        value,
         properties,
     })
 }
 
-fn parse_key(key: &str) -> Option<String> {
+fn parse_key(key: &str) -> Option<&str> {
     let key = key.trim_matches([' ', '\t']);
-    is_token(key).then(|| key.to_owned())
+    is_token(key).then_some(key)
 }
 
 // RFC 7230 section 3.2.6. A percent sign is literal in a key.
@@ -151,8 +158,15 @@ fn is_literal(byte: u8) -> bool {
     byte.is_ascii_graphic() && !matches!(byte, b'"' | b',' | b';' | b'\\' | b'%')
 }
 
-fn decode(raw: &str) -> Option<String> {
+fn decode_text(raw: &str) -> Option<Text> {
+    Some(Text::from_str(&decode(raw)?))
+}
+
+fn decode(raw: &str) -> Option<Cow<'_, str>> {
     let raw = raw.trim_matches([' ', '\t']);
+    if !raw.as_bytes().contains(&b'%') {
+        return raw.bytes().all(is_literal).then_some(Cow::Borrowed(raw));
+    }
     let mut decoded = Vec::with_capacity(raw.len());
     let mut bytes = raw.bytes();
     while let Some(byte) = bytes.next() {
@@ -166,10 +180,9 @@ fn decode(raw: &str) -> Option<String> {
             return None;
         }
     }
-    Some(
-        String::from_utf8(decoded)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-    )
+    Some(Cow::Owned(String::from_utf8(decoded).unwrap_or_else(|e| {
+        String::from_utf8_lossy(e.as_bytes()).into_owned()
+    })))
 }
 
 fn write_pair(out: &mut String, key: &str, value: Option<&str>) -> Result<(), HeaderError> {

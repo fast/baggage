@@ -26,6 +26,8 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 baggage = { path = "baggage" }
+serde = { version = "1.0.230", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157" }
 
 # Examples and benchmarks
 fastrace = { version = "0.7.19", features = ["enable"] }

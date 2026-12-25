@@ -33,9 +33,11 @@ fn prepare_job() -> Result<String, HeaderError> {
 
 ## Scope and propagation
 
-Pass a `Baggage` directly or use `scope` to make a snapshot visible to nested calls. Each scope installs its entire snapshot and restores the previous one on exit. To inherit fields, start with `Baggage::current()` and edit the returned copy. Clones share data until a write.
+Pass a `Baggage` directly or use `scope` to make a snapshot visible to nested calls. Each scope installs its entire snapshot and restores the previous one on exit. To inherit fields, start with `Baggage::current()` and edit the returned copy or derive a new snapshot with `with`, `with_many`, and `without`. Clones share data until a write.
 
 For async work, `bag.scope_async(future)` installs the snapshot during each poll and restores the thread's previous context before yielding. Capture `Baggage::current()` before spawning a task and wrap the task's future explicitly. A new thread can use the same snapshot with `scope`.
+
+Disable default features (`default-features = false`) when another library manages the active scope and only the `Baggage` snapshot and W3C header codec are needed. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
 
 ## HTTP headers
 
@@ -44,7 +46,7 @@ Read one `baggage` field with `Baggage::from_header` or pass repeated fields in 
 - Keys are case-sensitive. The last valid value and its properties replace earlier occurrences without changing the key's position.
 - Incoming fields share a budget of 64 members and 8192 bytes, including separators. Parsing stops before the first member that exceeds the budget. Malformed members count toward the budget and are skipped individually.
 - Local strings are unrestricted. Encoding validates member and property names as HTTP tokens and percent-encodes values. Invalid keys and over-budget snapshots return a `HeaderError`, so the caller can select what to send.
-- Treat incoming fields as untrusted. Check both values and properties before logging or forwarding them. `retain` keeps each selected member's properties. Use `insert` to replace a value and clear its metadata.
+- Treat incoming fields as untrusted. Check both values and properties before logging or forwarding them. `retain` and `extend_from` keep each selected member's properties. Use `insert` or `with` to replace a value and clear its metadata.
 
 ## Examples
 

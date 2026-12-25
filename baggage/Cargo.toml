@@ -31,5 +31,17 @@ categories = [
 description = "Request-scoped key-value pairs and W3C Baggage propagation for Rust"
 keywords = ["baggage", "context", "logging", "tracing", "w3c"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["scope"]
+scope = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
 [lints]
 workspace = true

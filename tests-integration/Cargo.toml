@@ -20,7 +20,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dev-dependencies]
-baggage = { workspace = true }
+baggage = { workspace = true, features = ["serde"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
