@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/baggage.svg)](https://crates.io/crates/baggage)
 [![Documentation](https://docs.rs/baggage/badge.svg)](https://docs.rs/baggage)
-[![CI](https://github.com/fast/baggage/actions/workflows/ci.yml/badge.svg)](https://github.com/fast/baggage/actions/workflows/ci.yml)
+[![CI](https://github.com/monotelemetry/baggage/actions/workflows/ci.yml/badge.svg)](https://github.com/monotelemetry/baggage/actions/workflows/ci.yml)
 
 Carry request-scoped key-value pairs through Rust code and across services with [W3C Baggage](https://www.w3.org/TR/baggage/). The crate uses only the standard library by default. It works with or without distributed tracing.
 
@@ -67,6 +67,6 @@ The minimum supported Rust version is 1.91.0. Run `cargo x check` and `cargo x t
 
 ## License
 
-Copyright 2026 tison <wander4096@gmail.com>
+Copyright 2026 MonoTelemetry Developers
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
