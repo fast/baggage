@@ -18,7 +18,6 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    versioning-strategy: increase-if-necessary
     # Give new crate releases a few days to bake before proposing updates.
     cooldown:
       default-days: 4

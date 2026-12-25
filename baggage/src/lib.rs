@@ -17,8 +17,6 @@
 
 //! Request-scoped key-value pairs and [W3C Baggage](https://www.w3.org/TR/baggage/) propagation.
 //!
-//! Pass a [`Baggage`] snapshot directly or make it available to nested calls through
-//! [`Baggage::enter`], [`Baggage::current`] and [`InBaggage`].
 //! The optional `serde` feature serializes and deserializes string maps without wire properties.
 //! Reading or changing a snapshot does not require an active trace or an async runtime.
 //!
@@ -31,12 +29,7 @@
 //! use baggage::Baggage;
 //!
 //! let request = Baggage::from([("request_id", "r-42")]);
-//! let outgoing = {
-//!     let _guard = request.enter();
-//!     Baggage::current()
-//!         .with("region", "west coast")
-//!         .to_header()?
-//! };
+//! let outgoing = request.clone().with("region", "west coast").to_header()?;
 //!
 //! assert_eq!(outgoing, "request_id=r-42,region=west%20coast");
 //! assert_eq!(request.get("region"), None);
@@ -54,19 +47,14 @@ pub use self::header::HeaderError;
 pub use self::header::MAX_BYTES;
 pub use self::header::MAX_MEMBERS;
 
-mod scope;
-pub use self::scope::BaggageFuture;
-pub use self::scope::BaggageGuard;
-pub use self::scope::InBaggage;
-
 /// An ordered set of case-sensitive string keys and values associated with a request.
 ///
 /// Each key has one value. Replacing a key keeps its original position. Keys and values can be
 /// static strings or owned `String`s. Local data has no HTTP size or character restrictions.
 /// [`Self::to_header`] checks those restrictions when you send data over the wire.
 ///
-/// Cloning shares the snapshot until either copy is modified. Both borrowed and consuming
-/// iteration yield only key-value pairs. [`Self::properties`] exposes the separate wire metadata.
+/// Cloning shares the snapshot until either copy is modified. Iteration borrows string pairs.
+/// [`Self::properties`] exposes the separate wire metadata.
 /// Equality ignores member order but includes each member's properties in wire order.
 #[derive(Clone, Default)]
 pub struct Baggage {
@@ -709,47 +697,6 @@ impl<'a> IntoIterator for &'a Baggage {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-/// Key-value pairs that can outlive the original snapshot.
-#[derive(Debug)]
-pub struct IntoIter {
-    baggage: Baggage,
-    index: usize,
-    len: usize,
-}
-
-impl Iterator for IntoIter {
-    type Item = (Cow<'static, str>, Cow<'static, str>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.index == self.len {
-            return None;
-        }
-        let m = self.baggage.member_at(self.index);
-        self.index += 1;
-        Some((m.key.to_cow(), m.value.to_cow()))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.len - self.index;
-        (remaining, Some(remaining))
-    }
-}
-
-impl ExactSizeIterator for IntoIter {}
-
-impl IntoIterator for Baggage {
-    type Item = (Cow<'static, str>, Cow<'static, str>);
-    type IntoIter = IntoIter;
-
-    fn into_iter(self) -> Self::IntoIter {
-        IntoIter {
-            len: self.len(),
-            baggage: self,
-            index: 0,
-        }
     }
 }
 

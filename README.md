@@ -18,29 +18,13 @@ use baggage::HeaderError;
 
 fn main() -> Result<(), HeaderError> {
     let request = Baggage::from([("request_id", "r-42")]);
-    let header = {
-        let _guard = request.enter();
-        prepare_job()?
-    };
+    let header = request.with("queue", "image jobs").to_header()?;
     assert_eq!(header, "request_id=r-42,queue=image%20jobs");
-    assert!(Baggage::current().is_empty());
     Ok(())
-}
-
-fn prepare_job() -> Result<String, HeaderError> {
-    let mut job = Baggage::current();
-    job.insert("queue", "image jobs");
-    job.to_header()
 }
 ```
 
-## Scope and propagation
-
-Pass a `Baggage` directly or hold the guard from `bag.enter()` to make the snapshot visible to nested calls on this thread. Drop the guard before any `.await`. To inherit fields, start with `Baggage::current().with("region", "eu")`. The builder consumes its snapshot. Use `bag.clone().with(...)` to keep the original. Clones share data until a write.
-
-Import `baggage::InBaggage` and call `future.in_baggage()` before spawning to capture the current snapshot, or `future.with_baggage(bag)` to supply one. The snapshot is active during each poll and when the future is dropped, including cancellation.
-
-Bound futures are pinned inline with no external dependencies. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
+Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
 
 See the [design](DESIGN.md) for typed local fields, task and service boundaries, and how to select separate fields for logs, spans and outgoing requests.
 
@@ -56,10 +40,10 @@ Read one `baggage` field with `Baggage::from_header` or pass repeated fields in 
 ## Examples
 
 - [Propagation](examples/src/propagation.rs) carries a job ID to another thread and forwards selected fields.
-- [Logforth](examples/src/logforth.rs) borrows the active fields when the logger visits its context.
-- [Fastrace](examples/src/fastrace.rs) attaches owned pairs to a span with `span.add_properties(Baggage::current)`.
+- [Logforth](examples/src/logforth.rs) borrows fields from the request snapshot when the logger visits its context.
+- [Fastrace](examples/src/fastrace.rs) copies string pairs into a span when recording is enabled.
 
-Both forms of iteration expose only the string pairs. Wire properties stay available through `properties`. The application chooses what reaches a log record or span.
+Iterate over `&Baggage` to borrow string pairs. Use `properties(key)` to inspect wire metadata and `extend_from(&other)` to preserve it when merging snapshots.
 
 ## Development
 
