@@ -125,10 +125,11 @@ impl<F> BaggageFuture<F> {
 
 impl<F> Drop for BaggageFuture<F> {
     fn drop(&mut self) {
-        if self.future.is_some() {
-            let _guard = self.baggage.enter();
-            self.future = None;
-        }
+        let Some(_) = self.future else {
+            return;
+        };
+        let _guard = self.baggage.enter();
+        self.future = None;
     }
 }
 
@@ -136,17 +137,19 @@ impl<F: Future> Future for BaggageFuture<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = None;
         // SAFETY: BaggageFuture is not #[repr(packed)] and auto Unpin requires F: Unpin.
         // Drop assigns self.future = None in place without moving the pinned F.
         #[expect(
             unsafe_code,
             reason = "structural pin projection of BaggageFuture::future"
         )]
-        let (mut future, baggage) = unsafe {
-            let this = self.get_unchecked_mut();
-            (Pin::new_unchecked(&mut this.future), &this.baggage)
+        let mut future = unsafe {
+            self.map_unchecked_mut(|this| {
+                guard = Some(this.baggage.enter());
+                &mut this.future
+            })
         };
-        let _guard = baggage.enter();
         let poll = future
             .as_mut()
             .as_pin_mut()
