@@ -42,8 +42,9 @@ fn main() {
         .build();
 
     let request = Baggage::from([("request_id", "r-42"), ("region", "eu")]);
-    request.scope(|| {
+    {
+        let _guard = request.enter();
         logforth_core::info!(logger, ["rows" = 12], "query completed");
-    });
+    }
     logforth_core::info!(logger, "ready for next request");
 }

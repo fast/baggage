@@ -13,72 +13,142 @@
 // limitations under the License.
 
 use std::cell::RefCell;
-use std::future::poll_fn;
-use std::pin::pin;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::Context;
+use std::task::Poll;
 
 use crate::Baggage;
 
 thread_local! {
-    static CURRENT: RefCell<Baggage> = RefCell::default();
+    static CURRENT: RefCell<Vec<(u64, Baggage)>> = const { RefCell::new(Vec::new()) };
 }
 
-struct Restore(Baggage);
+/// Keeps a snapshot active on the current thread until this guard is dropped.
+#[must_use = "Keep the guard alive for synchronous work and drop it before awaiting."]
+pub struct BaggageGuard {
+    id: Option<u64>,
+    thread: PhantomData<Rc<()>>,
+}
 
-impl Drop for Restore {
+impl Drop for BaggageGuard {
     fn drop(&mut self) {
-        let _ = CURRENT.try_with(|slot| std::mem::swap(&mut *slot.borrow_mut(), &mut self.0));
+        let Some(id) = self.id else {
+            return;
+        };
+        let _ = CURRENT.try_with(|slot| {
+            let mut stack = slot.borrow_mut();
+            let index = stack.iter().rposition(|(active, _)| *active == id)?;
+            Some(stack.remove(index))
+        });
     }
 }
 
 impl Baggage {
     /// Captures the innermost active snapshot, or an empty one outside a scope.
     ///
-    /// A new thread or independently spawned task does not inherit the caller's baggage.
-    /// Capture it before spawning and use [`Self::scope`] or [`Self::scope_async`] in the child.
+    /// New threads and independently spawned tasks start without the caller's baggage.
     /// During thread teardown an unavailable context reads as empty.
     pub fn current() -> Self {
         CURRENT
-            .try_with(|slot| slot.borrow().clone())
+            .try_with(|slot| match slot.borrow().last() {
+                Some((_, baggage)) => baggage.clone(),
+                None => Self::new(),
+            })
             .unwrap_or_default()
     }
 
-    /// Runs `f` with this snapshot as the complete current baggage on this thread.
+    /// Makes this complete snapshot current until the returned guard is dropped.
     ///
-    /// The previous snapshot is restored on return or unwinding. To inherit outer fields,
-    /// start with [`Self::current`] and edit that snapshot before entering the nested scope.
-    /// Use [`Self::scope_async`] for a future returned by `f`.
-    pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
-        let _restore = CURRENT
-            .try_with(|slot| Restore(slot.replace(self.clone())))
-            .ok();
-        f()
+    /// Drop the guard before any `.await`. Use [`InBaggage`] to bind a future instead.
+    pub fn enter(&self) -> BaggageGuard {
+        let id = CURRENT.try_with(|slot| {
+            let mut stack = slot.borrow_mut();
+            let id = stack.last().map_or(0, |(id, _)| id + 1);
+            stack.push((id, self.clone()));
+            id
+        });
+        BaggageGuard {
+            id: id.ok(),
+            thread: PhantomData,
+        }
+    }
+}
+
+/// Binds a snapshot to a future during each poll and while dropping the future.
+///
+/// ```
+/// use baggage::Baggage;
+/// use baggage::InBaggage;
+///
+/// # async fn example() {
+/// let job = {
+///     let _guard = Baggage::current().with("queue", "imports").enter();
+///     async { Baggage::current() }.in_baggage()
+/// };
+/// assert_eq!(job.await.get("queue"), Some("imports"));
+/// # }
+/// ```
+pub trait InBaggage: Future + Sized {
+    /// Captures the current snapshot immediately, before the first poll.
+    fn in_baggage(self) -> BaggageFuture<Self> {
+        self.with_baggage(Baggage::current())
     }
 
-    /// Makes this snapshot current while polling `future`, even if it moves between threads.
-    ///
-    /// The previous context is restored after each poll, including when the future yields or
-    /// unwinds. Other tasks on the same thread can run between polls without inheriting it.
-    ///
-    /// # Cancellation
-    ///
-    /// Dropping the wrapper drops the inner future outside this scope. Work already performed
-    /// by the inner future is not rolled back.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use baggage::Baggage;
-    ///
-    /// # async fn example() {
-    /// let job = Baggage::from([("queue", "imports")]);
-    /// job.scope_async(async {
-    ///     assert_eq!(Baggage::current().get("queue"), Some("imports"));
-    /// })
-    /// .await;
-    /// # }
-    /// ```
-    pub async fn scope_async<F: Future>(self, future: F) -> F::Output {
-        let mut future = pin!(future);
-        poll_fn(|cx| self.scope(|| future.as_mut().poll(cx))).await
+    /// Uses the supplied snapshot, restoring the caller's baggage between polls.
+    fn with_baggage(self, baggage: Baggage) -> BaggageFuture<Self> {
+        BaggageFuture {
+            baggage,
+            future: Some(self),
+        }
+    }
+}
+
+impl<F: Future> InBaggage for F {}
+
+pin_project_lite::pin_project! {
+    /// A future that makes its bound snapshot current while polling and dropping the inner future.
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    pub struct BaggageFuture<F> {
+        baggage: Baggage,
+        #[pin]
+        future: Option<F>,
+    }
+
+    impl<F> PinnedDrop for BaggageFuture<F> {
+        fn drop(this: Pin<&mut Self>) {
+            let mut this = this.project();
+            if this.future.is_some() {
+                let _guard = this.baggage.enter();
+                this.future.set(None);
+            }
+        }
+    }
+}
+
+impl<F> BaggageFuture<F> {
+    /// Returns the snapshot bound to this future.
+    pub fn baggage(&self) -> &Baggage {
+        &self.baggage
+    }
+}
+
+impl<F: Future> Future for BaggageFuture<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
+        let _guard = this.baggage.enter();
+        let poll = this
+            .future
+            .as_mut()
+            .as_pin_mut()
+            .expect("BaggageFuture polled after completion")
+            .poll(cx);
+        if poll.is_ready() {
+            this.future.set(None);
+        }
+        poll
     }
 }

@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/baggage/badge.svg)](https://docs.rs/baggage)
 [![CI](https://github.com/fast/baggage/actions/workflows/ci.yml/badge.svg)](https://github.com/fast/baggage/actions/workflows/ci.yml)
 
-Carry request-scoped key-value pairs through Rust code and across services with [W3C Baggage](https://www.w3.org/TR/baggage/). The crate uses only the standard library. It works with or without distributed tracing.
+Carry request-scoped key-value pairs through Rust code and across services with [W3C Baggage](https://www.w3.org/TR/baggage/). It works with or without distributed tracing.
 
 ## Getting started
 
@@ -18,7 +18,10 @@ use baggage::HeaderError;
 
 fn main() -> Result<(), HeaderError> {
     let request = Baggage::from([("request_id", "r-42")]);
-    let header = request.scope(prepare_job)?;
+    let header = {
+        let _guard = request.enter();
+        prepare_job()?
+    };
     assert_eq!(header, "request_id=r-42,queue=image%20jobs");
     assert!(Baggage::current().is_empty());
     Ok(())
@@ -33,9 +36,13 @@ fn prepare_job() -> Result<String, HeaderError> {
 
 ## Scope and propagation
 
-Pass a `Baggage` directly or use `scope` to make a snapshot visible to nested calls. Each scope installs its entire snapshot and restores the previous one on exit. To inherit fields, start with `Baggage::current()` and edit the returned copy. Clones share data until a write.
+Pass a `Baggage` directly or hold the guard from `bag.enter()` to make the snapshot visible to nested calls on this thread. Drop the guard before any `.await`. To inherit fields, start with `Baggage::current().with("region", "eu")`. The builder consumes its snapshot. Use `bag.clone().with(...)` to keep the original. Clones share data until a write.
 
-For async work, `bag.scope_async(future)` installs the snapshot during each poll and restores the thread's previous context before yielding. Capture `Baggage::current()` before spawning a task and wrap the task's future explicitly. A new thread can use the same snapshot with `scope`.
+Import `baggage::InBaggage` and call `future.in_baggage()` before spawning to capture the current snapshot, or `future.with_baggage(bag)` to supply one. The snapshot is active during each poll and when the future is dropped, including cancellation.
+
+The default `scope` feature uses `pin-project-lite` to store the bound future inline. Set `default-features = false` for a dependency-free snapshot and W3C header codec. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
+
+See the [design](DESIGN.md) for typed local fields, task and service boundaries, and how to select separate fields for logs, spans and outgoing requests.
 
 ## HTTP headers
 
@@ -44,7 +51,7 @@ Read one `baggage` field with `Baggage::from_header` or pass repeated fields in 
 - Keys are case-sensitive. The last valid value and its properties replace earlier occurrences without changing the key's position.
 - Incoming fields share a budget of 64 members and 8192 bytes, including separators. Parsing stops before the first member that exceeds the budget. Malformed members count toward the budget and are skipped individually.
 - Local strings are unrestricted. Encoding validates member and property names as HTTP tokens and percent-encodes values. Invalid keys and over-budget snapshots return a `HeaderError`, so the caller can select what to send.
-- Treat incoming fields as untrusted. Check both values and properties before logging or forwarding them. `retain` keeps each selected member's properties. Use `insert` to replace a value and clear its metadata.
+- Treat incoming fields as untrusted. Check both values and properties before logging or forwarding them. `retain` and `extend_from` keep each selected member's properties. Use `insert` or `with` to replace a value and clear its metadata.
 
 ## Examples
 

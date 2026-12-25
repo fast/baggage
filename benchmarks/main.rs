@@ -25,7 +25,8 @@ const WITH_PROPERTIES: &str = "request_id=r-42;source=edge,region=eu;local,job=i
 fn main() {
     measure("spans/static", 120_000, || {
         let request = Baggage::from([("request_id", "r-42"), ("region", "eu"), ("job", "import")]);
-        request.scope(collect_spans);
+        let _guard = request.enter();
+        collect_spans();
     });
     for (name, header) in [
         ("spans/incoming", PLAIN),
@@ -33,7 +34,8 @@ fn main() {
     ] {
         measure(name, 80_000, || {
             let request = Baggage::from_header(black_box(header));
-            request.scope(collect_spans);
+            let _guard = request.enter();
+            collect_spans();
         });
     }
     measure("span/owned", 400_000, || {

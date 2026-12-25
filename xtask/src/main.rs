@@ -21,10 +21,21 @@ fn main() {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("bench") => cargo(&["bench", "--package", "benchmarks", "--locked"]),
-        Some("check") => cargo(&["check", "--workspace", "--all-targets", "--locked"]),
+        Some("check") => {
+            without_scope("check");
+            cargo(&[
+                "check",
+                "--workspace",
+                "--all-targets",
+                "--all-features",
+                "--locked",
+            ]);
+        }
         Some("test") => {
+            without_scope("test");
             let mut cmd = Command::new("cargo");
-            cmd.args(["test", "--workspace", "--locked"]).args(args);
+            cmd.args(["test", "--workspace", "--all-features", "--locked"])
+                .args(args);
             run(&mut cmd);
         }
         Some("lint") => {
@@ -34,19 +45,37 @@ fn main() {
                 "clippy",
                 "--workspace",
                 "--all-targets",
+                "--all-features",
                 "--locked",
                 "--",
                 "-Dwarnings",
             ]);
             run(Command::new("cargo")
-                .args(["doc", "--package", "baggage", "--no-deps", "--locked"])
-                .env("RUSTDOCFLAGS", "-Dwarnings"));
+                .args([
+                    "+nightly",
+                    "doc",
+                    "--package",
+                    "baggage",
+                    "--all-features",
+                    "--no-deps",
+                    "--locked",
+                ])
+                .env("RUSTDOCFLAGS", "-Dwarnings --cfg docsrs"));
         }
         None | Some("-h" | "--help") => println!("Usage: cargo x <check|test|lint|bench>"),
         Some(command) => {
             eprintln!("Unknown command '{command}'. Run cargo x --help for usage.");
             process::exit(2);
         }
+    }
+}
+
+fn without_scope(command: &str) {
+    for features in [&[][..], &["--features", "serde"]] {
+        run(Command::new("cargo")
+            .args([command, "--package", "baggage", "--no-default-features"])
+            .args(features)
+            .arg("--locked"));
     }
 }
 
