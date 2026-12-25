@@ -1,4 +1,4 @@
-# Copyright 2026 tison <wander4096@gmail.com>
+# Copyright 2026 MonoTelemetry Developers
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,11 +17,10 @@ members = ["baggage", "benchmarks", "examples", "tests-integration", "xtask"]
 resolver = "3"
 
 [workspace.package]
-authors = ["tison <wander4096@gmail.com>"]
 edition = "2024"
 license = "Apache-2.0"
 readme = "README.md"
-repository = "https://github.com/fast/baggage"
+repository = "https://github.com/monotelemetry/baggage"
 rust-version = "1.91.0"
 
 [workspace.dependencies]

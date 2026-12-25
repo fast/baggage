@@ -1,4 +1,4 @@
-# Copyright 2026 tison <wander4096@gmail.com>
+# Copyright 2026 MonoTelemetry Developers
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -16,8 +16,8 @@
 builtin = "Apache-2.0"
 
 [files]
-includes = ["**/*.rs", "**/*.toml", "**/*.yml"]
+includes = ["**/*.rs", "**/*.toml", "**/*.yaml", "**/*.yml"]
 
 [props]
-copyright_owner = "tison <wander4096@gmail.com>"
+copyright_owner = "MonoTelemetry Developers"
 inception_year = 2026
