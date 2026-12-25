@@ -21,19 +21,13 @@ use baggage::HeaderError;
 fn main() -> Result<(), HeaderError> {
     let mut job = Baggage::from_headers(["job_id=abc;batch", "queue=image%20jobs"]);
     job.insert("worker", "worker-3");
-    let outgoing = std::thread::spawn(move || {
-        let _guard = job.enter();
-        process()
-    })
-    .join()
-    .unwrap()?;
+    let outgoing = std::thread::spawn(move || process(job)).join().unwrap()?;
     assert_eq!(outgoing, "job_id=abc;batch,stage=resize");
     println!("{HEADER_NAME}: {outgoing}");
     Ok(())
 }
 
-fn process() -> Result<String, HeaderError> {
-    let mut next = Baggage::current();
+fn process(mut next: Baggage) -> Result<String, HeaderError> {
     next.retain(|key, _| key == "job_id");
     next.insert("stage", "resize");
     next.to_header()

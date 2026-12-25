@@ -17,8 +17,6 @@
 
 //! Request-scoped key-value pairs and [W3C Baggage](https://www.w3.org/TR/baggage/) propagation.
 //!
-//! Pass a [`Baggage`] snapshot directly or make it available to nested calls through
-//! [`Baggage::enter`], [`Baggage::current`] and [`InBaggage`].
 //! The optional `serde` feature serializes and deserializes string maps without wire properties.
 //! Reading or changing a snapshot does not require an active trace or an async runtime.
 //!
@@ -31,12 +29,7 @@
 //! use baggage::Baggage;
 //!
 //! let request = Baggage::from([("request_id", "r-42")]);
-//! let outgoing = {
-//!     let _guard = request.enter();
-//!     Baggage::current()
-//!         .with("region", "west coast")
-//!         .to_header()?
-//! };
+//! let outgoing = request.clone().with("region", "west coast").to_header()?;
 //!
 //! assert_eq!(outgoing, "request_id=r-42,region=west%20coast");
 //! assert_eq!(request.get("region"), None);
@@ -53,11 +46,6 @@ pub use self::header::HEADER_NAME;
 pub use self::header::HeaderError;
 pub use self::header::MAX_BYTES;
 pub use self::header::MAX_MEMBERS;
-
-mod scope;
-pub use self::scope::BaggageFuture;
-pub use self::scope::BaggageGuard;
-pub use self::scope::InBaggage;
 
 /// An ordered set of case-sensitive string keys and values associated with a request.
 ///

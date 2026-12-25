@@ -24,11 +24,11 @@ use logforth_core::kv::Value;
 use logforth_core::kv::Visitor;
 
 #[derive(Debug)]
-struct RequestContext;
+struct RequestContext(Baggage);
 
 impl Context for RequestContext {
     fn visit(&self, visitor: &mut dyn Visitor) -> Result<(), Error> {
-        for (key, value) in &Baggage::current() {
+        for (key, value) in &self.0 {
             visitor.visit(Key::borrowed(key).view(), Value::str(value).view())?;
         }
         Ok(())
@@ -36,15 +36,10 @@ impl Context for RequestContext {
 }
 
 fn main() {
+    let request = Baggage::from([("request_id", "r-42"), ("region", "eu")]);
     let logger = LoggerBuilder::new()
-        .context(RequestContext)
+        .context(RequestContext(request))
         .append(Stdout::new())
         .build();
-
-    let request = Baggage::from([("request_id", "r-42"), ("region", "eu")]);
-    {
-        let _guard = request.enter();
-        logforth_core::info!(logger, ["rows" = 12], "query completed");
-    }
-    logforth_core::info!(logger, "ready for next request");
+    logforth_core::info!(logger, ["rows" = 12], "query completed");
 }

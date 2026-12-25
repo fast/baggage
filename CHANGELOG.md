@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-- Replace `Baggage::scope` with `BaggageGuard` returned by `Baggage::enter`, and `Baggage::scope_async` with `BaggageFuture` returned by `InBaggage::in_baggage` and `InBaggage::with_baggage`.
+- Remove `Baggage::scope`, `Baggage::scope_async` and `Baggage::current`.
 
 ### New features
 
