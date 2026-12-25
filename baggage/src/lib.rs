@@ -60,6 +60,8 @@ pub use self::header::MAX_MEMBERS;
 #[cfg(feature = "scope")]
 mod scope;
 #[cfg(feature = "scope")]
+pub use self::scope::BaggageFuture;
+#[cfg(feature = "scope")]
 pub use self::scope::BaggageGuard;
 #[cfg(feature = "scope")]
 pub use self::scope::InBaggage;

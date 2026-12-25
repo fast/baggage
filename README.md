@@ -42,6 +42,8 @@ Import `baggage::InBaggage` and call `future.in_baggage()` before spawning to ca
 
 The default `scope` feature uses `pin-project-lite` to store the bound future inline. Set `default-features = false` for a dependency-free snapshot and W3C header codec. Enable the optional `serde` feature to serialize and deserialize string key-value maps without wire properties.
 
+See the [design](DESIGN.md) for typed local fields, task and service boundaries, and how to select separate fields for logs, spans and outgoing requests.
+
 ## HTTP headers
 
 Read one `baggage` field with `Baggage::from_header` or pass repeated fields in order to `Baggage::from_headers`. Use `to_header` to encode a field value for the next request. Omit the field if the result is empty.

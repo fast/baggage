@@ -4,13 +4,14 @@
 
 ### Breaking changes
 
-- Replace `Baggage::scope` with the guard returned by `Baggage::enter` and `Baggage::scope_async` with `future.in_baggage()` or `future.with_baggage(bag)` from `InBaggage`.
+- Replace `Baggage::scope` with `BaggageGuard` returned by `Baggage::enter`, and `Baggage::scope_async` with `BaggageFuture` returned by `InBaggage::in_baggage` and `InBaggage::with_baggage`.
 
 ### New features
 
 - Gate the active snapshot APIs behind the default `scope` feature and add an optional `serde` feature for string map serialization.
 - Make `Baggage::new` a zero-allocation `const fn`, implement `PartialEq` and `Eq`, export `MAX_MEMBERS` and `MAX_BYTES`, and add a chainable `with` and a metadata-preserving `extend_from`.
-- Store short keys and values inline without per-string heap allocations.
+- Store snapshots with flat `Arc<[Member]>` slices, a bounded two-change `Delta` overlay, and inline short `Text` values without per-string heap allocations.
+- Document baggage admission, execution boundaries, and framework adapter patterns in `DESIGN.md`.
 
 ## v0.0.1
 

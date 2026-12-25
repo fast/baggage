@@ -23,6 +23,7 @@ use std::task::Poll;
 use std::task::Waker;
 
 use baggage::Baggage;
+use baggage::BaggageFuture;
 use baggage::InBaggage;
 
 #[test]
@@ -89,7 +90,7 @@ fn job(id: &'static str) -> impl Future<Output = ()> {
 #[test]
 fn interleaving_and_cancelling_tasks_restores_the_polling_context() {
     let mut a = Box::pin(job("a"));
-    let mut b = Box::pin(job("b"));
+    let mut b = pin!(job("b"));
     let _guard = Baggage::from([("job", "outer")]).enter();
     assert!(poll_once(a.as_mut()).is_pending());
     assert_eq!(Baggage::current().get("job"), Some("outer"));
@@ -142,16 +143,32 @@ fn bound_future_is_polled_inline() {
     assert!(matches!(poll_once(task.as_mut()), Poll::Ready(addr) if range.contains(&addr)));
 }
 
+struct Record<'a>(&'a mut Option<Baggage>);
+
+impl Drop for Record<'_> {
+    fn drop(&mut self) {
+        *self.0 = Some(Baggage::current());
+    }
+}
+
+#[test]
+fn named_future_exposes_its_snapshot_and_drops_locals_in_it_on_completion() {
+    let caller = Baggage::from([("id", "caller")]);
+    let _guard = caller.enter();
+    let bound = Baggage::from([("id", "task")]);
+    let mut seen = None;
+    let task: BaggageFuture<_> = async {
+        let _record = Record(&mut seen);
+    }
+    .with_baggage(bound.clone());
+    assert_eq!(task.baggage(), &bound);
+    assert_eq!(poll_once(pin!(task)), Poll::Ready(()));
+    assert_eq!(seen, Some(bound));
+    assert_eq!(Baggage::current(), caller);
+}
+
 #[test]
 fn cancellation_drops_the_future_in_its_snapshot_even_before_polling() {
-    struct Record<'a>(&'a mut Option<Baggage>);
-
-    impl Drop for Record<'_> {
-        fn drop(&mut self) {
-            *self.0 = Some(Baggage::current());
-        }
-    }
-
     let _guard = Baggage::new().with("id", "caller").enter();
     for started in [false, true] {
         let mut seen = None;

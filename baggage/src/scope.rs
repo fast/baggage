@@ -92,13 +92,13 @@ impl Baggage {
 /// ```
 pub trait InBaggage: Future + Sized {
     /// Captures the current snapshot immediately, before the first poll.
-    fn in_baggage(self) -> impl Future<Output = Self::Output> {
+    fn in_baggage(self) -> BaggageFuture<Self> {
         self.with_baggage(Baggage::current())
     }
 
     /// Uses the supplied snapshot, restoring the caller's baggage between polls.
-    fn with_baggage(self, baggage: Baggage) -> impl Future<Output = Self::Output> {
-        Bound {
+    fn with_baggage(self, baggage: Baggage) -> BaggageFuture<Self> {
+        BaggageFuture {
             baggage,
             future: Some(self),
         }
@@ -108,27 +108,47 @@ pub trait InBaggage: Future + Sized {
 impl<F: Future> InBaggage for F {}
 
 pin_project_lite::pin_project! {
-    struct Bound<F> {
+    /// A future that makes its bound snapshot current while polling and dropping the inner future.
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    pub struct BaggageFuture<F> {
         baggage: Baggage,
         #[pin]
         future: Option<F>,
     }
 
-    impl<F> PinnedDrop for Bound<F> {
+    impl<F> PinnedDrop for BaggageFuture<F> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            let _guard = this.baggage.enter();
-            this.future.set(None);
+            if this.future.is_some() {
+                let _guard = this.baggage.enter();
+                this.future.set(None);
+            }
         }
     }
 }
 
-impl<F: Future> Future for Bound<F> {
+impl<F> BaggageFuture<F> {
+    /// Returns the snapshot bound to this future.
+    pub fn baggage(&self) -> &Baggage {
+        &self.baggage
+    }
+}
+
+impl<F: Future> Future for BaggageFuture<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
+        let mut this = self.project();
         let _guard = this.baggage.enter();
-        this.future.as_pin_mut().unwrap().poll(cx)
+        let poll = this
+            .future
+            .as_mut()
+            .as_pin_mut()
+            .expect("BaggageFuture polled after completion")
+            .poll(cx);
+        if poll.is_ready() {
+            this.future.set(None);
+        }
+        poll
     }
 }
