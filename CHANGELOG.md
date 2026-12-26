@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.0.2 (2026-12-26)
 
 ### Breaking changes
 
-- Remove `Baggage::scope`, `Baggage::scope_async` and `Baggage::current`.
+- Remove `Baggage::scope`, `Baggage::scope_async` and `Baggage::current`. Pass snapshots directly or bind them to a `Key<Baggage>` with [scopes](https://crates.io/crates/scopes).
 - Remove `IntoIter` and consuming iteration over `Baggage`. Iterate over `&bag` to borrow pairs and use `bag.extend_from(&other)` to merge snapshots with their properties.
 
 ### New features
